@@ -130,6 +130,7 @@ public class FmucForgedSenderIT extends BaseFmucIT {
      * other occupants of the federated room (user2 in muc2, user4 in muc4) as coming from user1.
      */
     @Test
+    @Tag("fmuc-R44")
     void forgedMessageNamingLocalOccupantIsNotShownAsTheirs() throws Exception {
         // Arrange
         final Scene scene = federateWithFakeNode();
@@ -160,6 +161,7 @@ public class FmucForgedSenderIT extends BaseFmucIT {
      * author is not shown to the occupants of muc2 (user1 and user2) as coming from user4.
      */
     @Test
+    @Tag("fmuc-R44")
     void forgedMessageNamingOccupantOfPeerRoomIsNotShownAsTheirs() throws Exception {
         // Arrange
         final Scene scene = federateWithFakeNode();
@@ -191,6 +193,7 @@ public class FmucForgedSenderIT extends BaseFmucIT {
      * the first server's log shows that it has handled the forged message.
      */
     @Test
+    @Tag("fmuc-baseline-R43")
     void messageNamingAnAuthorWhoIsNotAnOccupantDoesNotBreakTheRoom() throws Exception {
         // Arrange
         final Scene scene = federateWithFakeNode();
@@ -223,6 +226,7 @@ public class FmucForgedSenderIT extends BaseFmucIT {
      * occupant of muc2 without logging an internal error (no line at level ERROR in its log once it has handled it).
      */
     @Test
+    @Tag("fmuc-R43")
     void messageNamingAnAuthorWhoIsNotAnOccupantIsHandledWithoutAnInternalError() throws Exception {
         // Arrange
         federateWithFakeNode();
@@ -262,6 +266,7 @@ public class FmucForgedSenderIT extends BaseFmucIT {
      * muc2, from their own client. A genuine owner of muc2 can kick an occupant.
      */
     @Test
+    @Tag("fmuc-R39")
     void occupantClaimedAsModeratorByJoiningRoomCannotKickLocalOccupant() throws Exception {
         // Arrange
         final Claimed claimed = claimStanding();
@@ -286,6 +291,7 @@ public class FmucForgedSenderIT extends BaseFmucIT {
      * local occupant of muc2, from their own client. A genuine owner of muc2 can revoke an occupant's voice.
      */
     @Test
+    @Tag("fmuc-R39")
     void occupantClaimedAsModeratorByJoiningRoomCannotRevokeVoiceOfLocalOccupant() throws Exception {
         // Arrange
         final Claimed claimed = claimStanding();
@@ -317,6 +323,7 @@ public class FmucForgedSenderIT extends BaseFmucIT {
      * (an affiliation, which muc2 keeps) from their own client. A genuine owner of muc2 can.
      */
     @Test
+    @Tag("fmuc-R39")
     void occupantClaimedAsOwnerByJoiningRoomCannotGrantMembership() throws Exception {
         // Arrange
         final Claimed claimed = claimStanding();
@@ -353,6 +360,7 @@ public class FmucForgedSenderIT extends BaseFmucIT {
      * back as fmuc.sql sets it up.
      */
     @Test
+    @Tag("fmuc-R39")
     void occupantClaimedAsOwnerByJoiningRoomCannotChangeRoomConfiguration() throws Exception {
         // Arrange
         final Claimed claimed = claimStanding();
@@ -388,6 +396,7 @@ public class FmucForgedSenderIT extends BaseFmucIT {
      * owner of muc2, cannot change the subject from their own client. A genuine owner of muc2 can.
      */
     @Test
+    @Tag("fmuc-R39")
     void occupantClaimedAsModeratorByJoiningRoomCannotChangeSubject() throws Exception {
         // Arrange
         final Claimed claimed = claimStanding();
@@ -418,6 +427,7 @@ public class FmucForgedSenderIT extends BaseFmucIT {
      * shown the new subject. By the joining room's own account the author may not change the subject.
      */
     @Test
+    @Tag("fmuc-R32")
     void subjectChangeFromParticipantOfJoiningRoomIsNotApplied() throws Exception {
         // Arrange
         final Scene scene = federateWithFakeNode();

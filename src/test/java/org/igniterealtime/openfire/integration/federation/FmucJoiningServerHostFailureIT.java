@@ -1,8 +1,6 @@
 package org.igniterealtime.openfire.integration.federation;
 
-import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Tag;
-import org.junit.jupiter.api.Test;
 
 /**
  * How FMUC (XEP-0289) recovers when the host of the first server, whose room muc2 joins muc4 on the second, fails: the
@@ -20,16 +18,5 @@ public class FmucJoiningServerHostFailureIT extends BaseFmucRestartIT {
     @Override
     protected Failure failure() {
         return Failure.HOST_FAILURE;
-    }
-
-    /**
-     * Not an outcome of a host failure: nothing from the failed host reaches the survivor's server while it is down, and
-     * the only thing in Openfire that notices a silent server-to-server connection is its idle timeout (30 minutes by
-     * default), so no server could show the leave within the test.
-     */
-    @Test
-    @Disabled("Nothing reaches the survivor's server while the host is down; Openfire's only detector is the 30-minute idle timeout.")
-    @Override
-    void survivorSeesOccupantsOfDownServerLeaveWhileItIsDown() {
     }
 }

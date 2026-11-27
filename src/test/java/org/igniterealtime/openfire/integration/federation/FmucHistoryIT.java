@@ -71,6 +71,7 @@ public class FmucHistoryIT extends BaseFmucIT {
      * muc4 on the second server.
      */
     @Test
+    @Tag("fmuc-R68")
     void archiveSearchOnFirstServerFindsMessagesFromBothServers() throws Exception {
         assertArchiveSearchFindsBoth(FIRST, SECOND);
     }
@@ -80,6 +81,7 @@ public class FmucHistoryIT extends BaseFmucIT {
      * muc2 on the first server.
      */
     @Test
+    @Tag("fmuc-R68")
     void archiveSearchOnSecondServerFindsMessagesFromBothServers() throws Exception {
         assertArchiveSearchFindsBoth(SECOND, FIRST);
     }

@@ -5,6 +5,7 @@ import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
 import org.slf4j.Logger;
@@ -40,10 +41,10 @@ public abstract class BaseFmucRestartIT extends BaseFmucIT {
     // several attempts.
     private static final Duration RECOVERY_TIMEOUT = Duration.ofSeconds(60);
 
-    // How long the survivor is watched, after the other server goes down, for the occupants of that server to leave. A
-    // server that is shut down, or whose process ends, closes its server-to-server connections as it goes, so the
-    // survivor's server can tell at once.
-    private static final Duration SERVER_DOWN_OBSERVATION = Duration.ofSeconds(30);
+    // How long the survivor is watched, after the other server goes down, for a change in what they see of the occupants
+    // of that server. It is well within the link timeout of two minutes, after which those occupants are shown as leaving.
+    private static final int SERVER_DOWN_OBSERVATION_SECONDS = 30;
+    private static final Duration SERVER_DOWN_OBSERVATION = Duration.ofSeconds(SERVER_DOWN_OBSERVATION_SECONDS);
 
     // How many messages of history the user who rejoins asks for: enough for every message of the scenario.
     private static final int REJOIN_HISTORY_STANZAS = 50;
@@ -90,7 +91,7 @@ public abstract class BaseFmucRestartIT extends BaseFmucIT {
     private Crossing crossing;
     private boolean missedMessageArrived;
     private long missedMessageWaitedSeconds;
-    private boolean sawLeaveThenReturn;
+    private boolean survivorSeesReturningUser;
     private int survivorServerEntries;
     private String survivorOccupantsAfterReturn;
     private boolean relayHeld;
@@ -171,9 +172,17 @@ public abstract class BaseFmucRestartIT extends BaseFmucIT {
 
         // Whether the survivor saw the user leave and then come back, and how many occupants with that nickname the
         // survivor's server holds.
-        await(() -> leaveThenReturnSeen(presencesBeforeDown), DELIVERY_TIMEOUT);
-        sawLeaveThenReturn = leaveThenReturnSeen(presencesBeforeDown) && survivor.seesOccupant(returningNickname);
+        survivorSeesReturningUser = survivor.awaitOccupant(returningNickname, true, DELIVERY_TIMEOUT);
+        // The survivor's server may hold the user's old session beside the new one until the restarted room's first
+        // message or probe arrives, which the probing above provided; a moment is allowed for it to act on that.
+        final Instant entriesDeadline = Instant.now().plus(DELIVERY_TIMEOUT);
         survivorServerEntries = survivorConsole.occupantsWithNickname(survivorRoomAddress, returningNickname);
+        while (survivorServerEntries != 1 && Instant.now().isBefore(entriesDeadline)) {
+            Thread.sleep(1_000);
+            survivorServerEntries = survivorConsole.occupantsWithNickname(survivorRoomAddress, returningNickname);
+        }
+        logger.info("Observed: since the server went down, {} received from {} the presences {} ({}).", survivor.nickname, returningNickname,
+                survivor.describePresencesOf(returningNickname), leaveThenReturnSeen(presencesBeforeDown) ? "a leave, then a return" : "no leave followed by a return");
         survivorOccupantsAfterReturn = survivor.describeOccupants();
         logger.info("Observed: after {} {}, {} saw the occupants {}; {} saw {} and the presences of {}: {}; the Occupants page of {} on {} lists {} occupant(s) named {}.",
                 restartedDescription(), failure().restarted, rejoined.nickname, rejoined.describeOccupants(), survivor.nickname,
@@ -207,6 +216,9 @@ public abstract class BaseFmucRestartIT extends BaseFmucIT {
      * New messages that the returning user sends are seen by the survivor.
      */
     @Test
+    @Tag("fmuc-R15")
+    @Tag("fmuc-R48")
+    @Tag("fmuc-R52")
     void newMessagesFromRestartedServerCrossAgain() {
         final boolean fromRestarted = restartsJoiningServer() ? crossing.firstToSecond() : crossing.secondToFirst();
         Assertions.assertTrue(fromRestarted, context() + "a user in " + survivorRoom() + " expected to see new messages that "
@@ -217,6 +229,9 @@ public abstract class BaseFmucRestartIT extends BaseFmucIT {
      * New messages that the survivor sends are seen by the returning user.
      */
     @Test
+    @Tag("fmuc-R15")
+    @Tag("fmuc-R48")
+    @Tag("fmuc-R52")
     void newMessagesToRestartedServerCrossAgain() {
         final boolean toRestarted = restartsJoiningServer() ? crossing.secondToFirst() : crossing.firstToSecond();
         Assertions.assertTrue(toRestarted, context() + returningNickname + " expected to see new messages that " + survivor.nickname
@@ -237,6 +252,9 @@ public abstract class BaseFmucRestartIT extends BaseFmucIT {
      * nothing sends it again; muc4 must also accept muc2 again (it ignores muc2 as an unknown room, OF-2908).
      */
     @Test
+    @Tag("fmuc-R64")
+    @Tag("fmuc-R63")
+    @Tag("fmuc-R36")
     void messageSentWhileServerWasDownArrivesAfterwards() {
         Assertions.assertTrue(missedMessageArrived, context() + returningNickname + " expected to see the message that " + survivor.nickname
                 + " sent in " + survivorRoom() + " while " + restartedDescription() + " was down (in the room's history or otherwise), "
@@ -245,15 +263,20 @@ public abstract class BaseFmucRestartIT extends BaseFmucIT {
     }
 
     /**
-     * The survivor sees the returning user leave and then come back, and the survivor's server holds that user once:
-     * the return is a new presence after a leave, not an occupant that never left, and the server does not hold an
-     * entry for the user's old session as well as one for the new.
+     * The survivor sees the returning user in the room, and the survivor's server holds that user once: it does not hold
+     * an entry for the user's old session as well as one for the new.
+     *
+     * Whether the survivor sees the user leave in between is not asserted. The profile of the FMUC rework has the room
+     * that stayed up replace what it knew of the other room by difference when that room joins again (R10, R15), so
+     * that its occupants see only real changes: a user who is back under the same nickname need not be shown leaving.
      */
     @Test
-    void survivorSeesReturningUserOnceAfterSeeingThemLeave() {
+    @Tag("fmuc-R15")
+    @Tag("fmuc-R52")
+    void survivorSeesReturningUserOnce() {
         Assertions.assertAll(
-                () -> Assertions.assertTrue(sawLeaveThenReturn, context() + survivor.nickname + " in " + survivorRoom()
-                        + " expected to see " + returningNickname + " leave and then come back, but received the presences "
+                () -> Assertions.assertTrue(survivorSeesReturningUser, context() + survivor.nickname + " in " + survivorRoom()
+                        + " expected to see " + returningNickname + " among the occupants, but received the presences "
                         + survivor.describePresencesOf(returningNickname) + " from them since the server went down. The occupants they saw: "
                         + survivorOccupantsAfterReturn + "."),
                 () -> Assertions.assertEquals(1, survivorServerEntries, context() + "the Occupants page of " + survivorRoom()
@@ -261,15 +284,19 @@ public abstract class BaseFmucRestartIT extends BaseFmucIT {
     }
 
     /**
-     * While the other server is down, the survivor sees its occupants leave the room, within
-     * 30 seconds: the survivor's server can tell, as the connections from the other
-     * server close as it goes down.
+     * While the other server is down, the survivor sees no change: the occupants of the other room stay listed for the
+     * {@value #SERVER_DOWN_OBSERVATION_SECONDS} seconds that the survivor is watched, which is well within the link
+     * timeout of two minutes (R57, R61 of the profile of the FMUC rework). They are shown as leaving only when the link
+     * timeout has passed without the other room joining again.
      */
     @Test
-    void survivorSeesOccupantsOfDownServerLeaveWhileItIsDown() {
-        Assertions.assertTrue(sawLeaveWhileDown, "After " + restartedDescription() + " " + failure().down + ", " + survivor.nickname
-                + " in " + survivorRoom() + " expected to see " + returningNickname + ", who was in " + restartedRoom()
-                + ", leave the room, but still saw them " + SERVER_DOWN_OBSERVATION.toSeconds() + " seconds later.");
+    @Tag("fmuc-R57")
+    @Tag("fmuc-R61")
+    void survivorSeesNoChangeWhileOtherServerIsDown() {
+        Assertions.assertFalse(sawLeaveWhileDown, "After " + restartedDescription() + " " + failure().down + ", " + survivor.nickname
+                + " in " + survivorRoom() + " expected to go on seeing " + returningNickname + ", who was in " + restartedRoom()
+                + ", for as long as the link timeout has not passed, but saw them leave within " + SERVER_DOWN_OBSERVATION.toSeconds()
+                + " seconds.");
     }
 
     /**

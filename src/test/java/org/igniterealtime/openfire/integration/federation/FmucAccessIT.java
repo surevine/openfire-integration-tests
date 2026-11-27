@@ -36,8 +36,8 @@ import static org.igniterealtime.openfire.integration.federation.FederatedTestEn
  * - muc3 on the second server, an ordinary Openfire room. Before each test, federation of muc3 is enabled in the admin
  *   console of the second server, with muc2 as the room that it joins, as an administrator of the second server alone
  *   could do. A user of the second server joins muc3, which makes muc3 ask muc2 to join it; the test waits until the
- *   second server's log shows that muc3 asked and was answered, so that a muc3 that never asked cannot pass for a muc2
- *   that refused. The tests then assert what users see: that nothing crosses between muc3 and muc2 (or muc4, through
+ *   second server's log shows that muc3 asked, and a moment longer for the answer, so that a muc3 that never asked
+ *   cannot pass for a muc2 that refused. The tests then assert what users see: that nothing crosses between muc3 and muc2 (or muc4, through
  *   muc2). What muc3 discards on its own side is invisible to them: an Openfire room that joins discards the history in
  *   the answer it is sent (see FmucOccupantsIT), so no test here relies on what muc3's users receive as history.
  * - a room named "unlisted" on the fake FMUC node ({@link FakeFmucNode}), which sees for itself what muc2 sends it: a
@@ -61,13 +61,8 @@ public class FmucAccessIT extends BaseFmucIT {
     // Time for muc2 to answer a request to join it, over the server-to-server connection.
     private static final Duration JOIN_RESPONSE_TIMEOUT = Duration.ofSeconds(30);
 
-    // What the second server logs when muc3 asks muc2 to join it, and when muc3 has received the whole answer (a
-    // rejection, or the occupants, history and subject of muc2), at level DEBUG (FMUCHandler).
-    private static final String ASKED_TO_JOIN = "Attempting to establish federation by joining '" + FEDERATED_ROOM_1 + "'";
-    private static final String ANSWER_RECEIVED = "Received a complete FMUC join response from '" + FEDERATED_ROOM_1 + "'";
-
-    // What the first server logs when muc2 accepts or rejects a request to join it (FMUCHandler), for the record.
-    private static final String JOIN_REQUEST_DECIDED = "join request of remote joining peer";
+    // Time for a joined room's answer to a request to join it to reach the room that asked and take effect there.
+    private static final Duration ANSWER_SETTLE = Duration.ofSeconds(3);
 
     /**
      * A user in muc2 and a user in muc4, federated with each other, and a user who joined the unlisted room afterwards.
@@ -91,6 +86,7 @@ public class FmucAccessIT extends BaseFmucIT {
      * that joined it, and a user in muc2 does not see the user who joined muc3 as an occupant.
      */
     @Test
+    @Tag("fmuc-R3")
     void roomThatIsNotAConfiguredPeerCannotJoinFederatedRoom() throws Exception {
         // Arrange, Act
         final Rooms rooms = joinAll(MucEnterConfiguration.Builder::requestNoHistory);
@@ -114,6 +110,7 @@ public class FmucAccessIT extends BaseFmucIT {
      * A user who joins muc3 does not see the occupants of muc2, nor those of muc4 that muc2 knows of.
      */
     @Test
+    @Tag("fmuc-R3")
     void userInUnlistedRoomDoesNotSeeOccupantsOfFederatedRoom() throws Exception {
         // Arrange, Act
         final Rooms rooms = joinAll(MucEnterConfiguration.Builder::requestNoHistory);
@@ -135,6 +132,7 @@ public class FmucAccessIT extends BaseFmucIT {
      * A message sent in muc2 is not seen by a user in muc3.
      */
     @Test
+    @Tag("fmuc-R3")
     void userInUnlistedRoomDoesNotReceiveMessagesSentInFederatedRoom() throws Exception {
         // Arrange
         final Rooms rooms = joinAll(MucEnterConfiguration.Builder::requestNoHistory);
@@ -156,6 +154,7 @@ public class FmucAccessIT extends BaseFmucIT {
      * A message sent in muc4, which muc2 joined, is not passed on by muc2 to a user in muc3.
      */
     @Test
+    @Tag("fmuc-R3")
     void userInUnlistedRoomDoesNotReceiveMessagesSentInPeerRoom() throws Exception {
         // Arrange
         final Rooms rooms = joinAll(MucEnterConfiguration.Builder::requestNoHistory);
@@ -177,6 +176,7 @@ public class FmucAccessIT extends BaseFmucIT {
      * A message sent in muc3 is not seen by the users in muc2 and muc4.
      */
     @Test
+    @Tag("fmuc-R3")
     void messagesSentInUnlistedRoomAreNotSeenInFederatedRooms() throws Exception {
         // Arrange
         final Rooms rooms = joinAll(MucEnterConfiguration.Builder::requestNoHistory);
@@ -205,6 +205,8 @@ public class FmucAccessIT extends BaseFmucIT {
      * rather than with its occupants, history and subject.
      */
     @Test
+    @Tag("fmuc-R3")
+    @Tag("fmuc-R4")
     void unlistedRoomOfAnotherNodeIsRejected() throws Exception {
         // Arrange
         federate();
@@ -226,6 +228,7 @@ public class FmucAccessIT extends BaseFmucIT {
      * muc4 that muc2 knows of).
      */
     @Test
+    @Tag("fmuc-R3")
     void unlistedRoomOfAnotherNodeIsNotSentTheOccupantsOfFederatedRoom() throws Exception {
         // Arrange
         final Federated federated = federate();
@@ -254,6 +257,7 @@ public class FmucAccessIT extends BaseFmucIT {
      * to join is not sent to it.
      */
     @Test
+    @Tag("fmuc-R3")
     void unlistedRoomOfAnotherNodeIsNotSentTheHistoryOfFederatedRoom() throws Exception {
         // Arrange: a message in muc2 before the room asks to join it.
         final Federated federated = federate();
@@ -276,6 +280,7 @@ public class FmucAccessIT extends BaseFmucIT {
      * muc2 does not send a room that its list does not name the messages sent in muc2 after the room asked to join.
      */
     @Test
+    @Tag("fmuc-R3")
     void unlistedRoomOfAnotherNodeIsNotSentLaterMessagesOfFederatedRoom() throws Exception {
         // Arrange
         final Federated federated = federate();
@@ -308,23 +313,21 @@ public class FmucAccessIT extends BaseFmucIT {
     }
 
     /**
-     * Has a user of the second server join muc3, and waits until the second server's log shows that muc3 asked muc2 to
-     * join it and received the whole answer.
+     * Has a user of the second server join muc3, waits until the second server's log shows that muc3 asked muc2 to
+     * join it, and then gives muc2's answer a moment to arrive.
      */
     private Occupant joinOutsider(Consumer<MucEnterConfiguration.Builder> enter) throws Exception {
-        final List<String> askedBefore = serverLogLinesContaining(XMPP2_DOMAIN, ASKED_TO_JOIN);
-        final List<String> answeredBefore = serverLogLinesContaining(XMPP2_DOMAIN, ANSWER_RECEIVED);
-        final List<String> decidedBefore = serverLogLinesContaining(XMPP1_DOMAIN, JOIN_REQUEST_DECIDED);
+        final List<String> namedBefore = serverLogLinesContaining(XMPP2_DOMAIN, FEDERATED_ROOM_1);
         final Occupant outsider = join(XMPP2_PORT, XMPP2_DOMAIN, USER_3, PASSWORD, UNLISTED_ROOM, USER_3 + "-" + shortId(), enter);
-        final String muc3 = "room: '" + UNLISTED_ROOM + "'";
-        Assertions.assertTrue(awaitNewServerLogLine(XMPP2_DOMAIN, askedBefore, SERVER_LOG_TIMEOUT, ASKED_TO_JOIN, muc3).isPresent(),
-                "The second server did not log that muc3 asked muc2 to join it when " + outsider.nickname + " joined muc3, so the test "
-                + "could not show anything.");
-        Assertions.assertTrue(awaitNewServerLogLine(XMPP2_DOMAIN, answeredBefore, JOIN_RESPONSE_TIMEOUT, ANSWER_RECEIVED, muc3).isPresent(),
-                "The second server did not log, within " + JOIN_RESPONSE_TIMEOUT.toSeconds() + " seconds, that muc3 received muc2's "
-                + "whole answer to its request to join it, so the test could not show anything.");
-        logger.info("Observed: muc3 asked muc2 to join it and received its answer; the first server logged: {}; {} in {} sees the occupants {}.",
-                newServerLogLines(XMPP1_DOMAIN, JOIN_REQUEST_DECIDED, decidedBefore), outsider.nickname, UNLISTED_ROOM,
+        // Whatever the wording, a server that makes muc3 ask muc2 to join it logs the change of muc3's federation with a
+        // line that names both rooms (as Openfire 5.2 and earlier do, and as the FMUC rework logs every change of state).
+        Assertions.assertTrue(awaitNewServerLogLine(XMPP2_DOMAIN, namedBefore, SERVER_LOG_TIMEOUT, FEDERATED_ROOM_1, UNLISTED_ROOM).isPresent(),
+                "The second server did not log, with a line that names both muc3 and muc2, that muc3 asked muc2 to join it when "
+                + outsider.nickname + " joined muc3, so the test could not show anything.");
+        // Time for muc2's answer, whatever it is, to reach muc3 and take effect there.
+        Thread.sleep(ANSWER_SETTLE.toMillis());
+        logger.info("Observed: muc3 asked muc2 to join it; the second server logged: {}; {} in {} sees the occupants {}.",
+                newServerLogLines(XMPP2_DOMAIN, FEDERATED_ROOM_1, namedBefore), outsider.nickname, UNLISTED_ROOM,
                 outsider.describeOccupants());
         return outsider;
     }
