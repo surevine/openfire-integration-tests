@@ -1,6 +1,12 @@
 package org.igniterealtime.openfire.integration.federation;
 
 import org.jivesoftware.smack.packet.Message;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+import org.jivesoftware.smack.XMPPException;
+import org.jivesoftware.smack.packet.StanzaError;
+import org.jivesoftware.smackx.ping.packet.Ping;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
@@ -83,5 +89,66 @@ public class FmucMessagingIT extends BaseFmucIT {
                 "The message was not seen as a message of the recipient's room.");
         Assertions.assertEquals(sender.nickname, received.get().getFrom().getResourceOrEmpty().toString(),
                 "The message was not seen as sent by the sender's nickname.");
+    }
+
+
+    /**
+     * A private message that a user in muc2 sends to an occupant of muc4, by that occupant's address in muc2, reaches
+     * that user, from the sender's occupant address in muc4: each room routes it to the room through which it knows the
+     * occupant, and nothing is sent straight to the user.
+     */
+    @Test
+    @Tag("fmuc-R30")
+    void privateMessageToOccupantOfOtherServerIsDeliveredThroughTheRooms() throws Exception {
+        // Arrange
+        final Occupant sender = join(XMPP1_PORT, XMPP1_DOMAIN, USER_1, FEDERATED_ROOM_1);
+        final Occupant recipient = join(XMPP2_PORT, XMPP2_DOMAIN, USER_4, FEDERATED_ROOM_2);
+        awaitFederation(sender, recipient);
+        Assertions.assertTrue(sender.awaitOccupant(recipient.nickname, true, DELIVERY_TIMEOUT),
+                "The sender did not see " + recipient.nickname + " of muc4 as an occupant of muc2, so the test could not show anything.");
+        final String body = prefix + "private";
+        final List<Message> privates = Collections.synchronizedList(new ArrayList<>());
+        recipient.connection.addSyncStanzaListener(stanza -> privates.add((Message) stanza),
+                stanza -> stanza instanceof Message message && message.getType() == Message.Type.chat && body.equals(message.getBody()));
+
+        // Act
+        sender.connection.sendStanza(sender.connection.getStanzaFactory().buildMessageStanza().to(sender.occupantAddress(recipient.nickname))
+                .ofType(Message.Type.chat).setBody(body).build());
+        final boolean delivered = await(() -> !privates.isEmpty(), DELIVERY_TIMEOUT);
+
+        // Assert
+        Assertions.assertTrue(delivered, "A private message that " + sender.nickname + " in muc2 sent to " + recipient.nickname
+                + ", an occupant of muc4, was not delivered to them within " + DELIVERY_TIMEOUT.toSeconds() + " seconds. Errors the sender received: "
+                + sender.describeErrors() + ".");
+        Assertions.assertEquals(FEDERATED_ROOM_2 + "/" + sender.nickname, privates.get(0).getFrom().toString(),
+                "The private message was not delivered from the sender's occupant address in the recipient's room.");
+    }
+
+    /**
+     * An IQ request that a user in muc2 sends to an occupant of muc4, by that occupant's address in muc2, is answered
+     * with service-unavailable: IQ requests are not relayed between federated rooms.
+     */
+    @Test
+    @Tag("fmuc-R31")
+    void iqToOccupantOfOtherServerIsAnsweredWithServiceUnavailable() throws Exception {
+        // Arrange
+        final Occupant sender = join(XMPP1_PORT, XMPP1_DOMAIN, USER_1, FEDERATED_ROOM_1);
+        final Occupant recipient = join(XMPP2_PORT, XMPP2_DOMAIN, USER_4, FEDERATED_ROOM_2);
+        awaitFederation(sender, recipient);
+        Assertions.assertTrue(sender.awaitOccupant(recipient.nickname, true, DELIVERY_TIMEOUT),
+                "The sender did not see " + recipient.nickname + " of muc4 as an occupant of muc2, so the test could not show anything.");
+
+        // Act
+        StanzaError error = null;
+        try {
+            sender.connection.createStanzaCollectorAndSend(new Ping(sender.occupantAddress(recipient.nickname))).nextResultOrThrow();
+        } catch (XMPPException.XMPPErrorException e) {
+            error = e.getStanzaError();
+        }
+
+        // Assert
+        Assertions.assertNotNull(error, "An IQ request to an occupant known through another room was answered with a result: it was relayed, or answered by the room.");
+        Assertions.assertEquals(StanzaError.Condition.service_unavailable, error.getCondition(),
+                "An IQ request addressed to a remote occupant is answered with service-unavailable.");
     }
 }

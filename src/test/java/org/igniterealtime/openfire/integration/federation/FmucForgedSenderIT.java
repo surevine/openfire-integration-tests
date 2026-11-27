@@ -87,6 +87,13 @@ public class FmucForgedSenderIT extends BaseFmucIT {
     // What the first server's log marks a line at level ERROR with.
     private static final String ERROR_IN_LOG = "ERROR";
 
+    // What marks a line of the log as a warning, and as a line of the FMUC code (its classes are named FMUC...).
+    private static final String WARNING_IN_LOG = "WARN";
+    private static final String FMUC_IN_LOG = "FMUC";
+
+    // How often, at most, dropped stanzas of one sending domain are logged as a warning.
+    private static final Duration WARNING_INTERVAL = Duration.ofMinutes(1);
+
     // How long the first server's log is watched for an error after the forged stanza was handled. The error, where
     // there is one, is logged by the thread that handles the stanza, within milliseconds.
     private static final Duration ERROR_WINDOW = Duration.ofSeconds(5);
@@ -693,5 +700,34 @@ public class FmucForgedSenderIT extends BaseFmucIT {
 
     private static boolean isLeftNotice(Stanza stanza) {
         return stanza instanceof Presence && stanza.toXML().toString().contains("<left");
+    }
+
+
+    /**
+     * Stanzas that muc2 drops are logged as one warning for their sending domain, not one for each stanza, and not as
+     * errors: after a minute in which the permitted room sent nothing to drop, five messages that name an author who
+     * is not an occupant cause one line at level WARN from the FMUC code of the first server, and none at level ERROR.
+     */
+    @Test
+    @Tag("fmuc-R72")
+    void droppedStanzasAreLoggedAsOneWarningAMinuteForTheirDomain() throws Exception {
+        // Arrange
+        federateWithFakeNode();
+        Thread.sleep(WARNING_INTERVAL.plusSeconds(1).toMillis());
+        final List<String> warningsBefore = serverLogLinesContaining(XMPP1_DOMAIN, WARNING_IN_LOG);
+        final List<String> errorsBefore = serverLogLinesContaining(XMPP1_DOMAIN, ERROR_IN_LOG);
+
+        // Act
+        for (int i = 0; i < 5; i++) {
+            node.sendGroupchat(NODE_ROOM, FEDERATED_ROOM_1, "ghost-" + shortId(), "ghost@" + node.domain() + "/fake", prefix + "from-nobody-" + i);
+        }
+        Thread.sleep(ERROR_WINDOW.toMillis());
+        final List<String> warnings = newServerLogLines(XMPP1_DOMAIN, WARNING_IN_LOG, warningsBefore).stream().filter(line -> line.contains(FMUC_IN_LOG)).toList();
+        final List<String> errors = newServerLogLines(XMPP1_DOMAIN, ERROR_IN_LOG, errorsBefore);
+
+        // Assert
+        Assertions.assertAll(
+                () -> Assertions.assertEquals(1, warnings.size(), "Five dropped stanzas of one sending domain, after a quiet minute, are logged as one warning: " + warnings),
+                () -> Assertions.assertTrue(errors.isEmpty(), "A dropped stanza is not logged at level ERROR: " + errors));
     }
 }

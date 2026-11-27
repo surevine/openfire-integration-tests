@@ -3,6 +3,8 @@ package org.igniterealtime.openfire.integration.federation;
 import org.jivesoftware.smack.tcp.XMPPTCPConnection;
 import org.jivesoftware.smackx.muc.MucEnterConfiguration;
 import org.junit.jupiter.api.AfterEach;
+import org.jivesoftware.smack.packet.Presence;
+import org.jivesoftware.smackx.muc.packet.MUCUser;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
@@ -125,6 +127,15 @@ public class FmucResilienceIT extends BaseFmucIT {
     private boolean relayCut;
     private boolean relayHeld;
     private boolean serverIdleTimeoutLowered;
+    private boolean linkTimeoutLowered;
+
+    // The system property of the link timeout of FMUC, in seconds, and its default, which a test that lowers it sets back.
+    private static final String LINK_TIMEOUT_PROPERTY = "xmpp.muc.room.fmuc.link.timeout";
+    private static final String DEFAULT_LINK_TIMEOUT_SECONDS = "120";
+
+    // Time for a room to learn that the link is down (a message that comes back), for the lowered link timeout of 15
+    // seconds to pass, and for the leave to be shown.
+    private static final Duration LOSS_TIMEOUT = Duration.ofSeconds(60);
     private final Set<Side> propertySwitchedOff = new HashSet<>();
 
     // --- The link between the servers goes down and comes back (OF-2947) -----------------------------------------
@@ -608,7 +619,101 @@ public class FmucResilienceIT extends BaseFmucIT {
                 propertySwitchedOff.remove(side);
             });
         }
+        if (linkTimeoutLowered) {
+            for (final Side side : List.of(FIRST, SECOND)) {
+                attempt(problems, () -> side.console().setSystemProperty(LINK_TIMEOUT_PROPERTY, DEFAULT_LINK_TIMEOUT_SECONDS));
+            }
+            linkTimeoutLowered = false;
+        }
         attempt(problems, BaseFmucIT::resetFederation);
         throwIfAny(problems);
+    }
+
+
+    // --- The link is down for less, and for more, than the link timeout ----------------------------------------------
+
+    /**
+     * While the link between the servers is down for less than the link timeout, and once it is back, each user sees
+     * the other in the room throughout and receives no error: the federation is repaired by a join that occupants do
+     * not see.
+     */
+    @Test
+    @Tag("fmuc-R57")
+    @Tag("fmuc-R61")
+    void usersSeeNoChangeWhenTheLinkIsDownForLessThanTheLinkTimeout() throws Exception {
+        // Arrange
+        final Federated federated = federate();
+        final int firstPresencesBefore = federated.first().presences.size();
+        final int secondPresencesBefore = federated.second().presences.size();
+
+        // Act
+        breakLinkAndSendOnEachSide(federated);
+        final Crossing crossing = awaitCrossing(federated.first(), federated.second(), RECOVERY_TIMEOUT);
+
+        // Assert
+        Assertions.assertAll(
+                () -> Assertions.assertTrue(crossing.both(), "Messages did not cross again after the link was restored (" + crossing.describe() + "), so the test could not show that the federation was repaired."),
+                () -> Assertions.assertFalse(sawLeave(federated.first(), federated.second().nickname, firstPresencesBefore), "A user in " + FIRST.where() + " was shown "
+                        + federated.second().nickname + " leaving, although the link was down for less than the link timeout. Presences received: "
+                        + federated.first().describePresencesOf(federated.second().nickname) + "."),
+                () -> Assertions.assertFalse(sawLeave(federated.second(), federated.first().nickname, secondPresencesBefore), "A user in " + SECOND.where() + " was shown "
+                        + federated.first().nickname + " leaving, although the link was down for less than the link timeout. Presences received: "
+                        + federated.second().describePresencesOf(federated.first().nickname) + "."),
+                () -> Assertions.assertTrue(federated.first().errors.isEmpty() && federated.second().errors.isEmpty(), "Users received error stanzas while the federation was interrupted: "
+                        + federated.first().describeErrors() + " and " + federated.second().describeErrors() + "."));
+    }
+
+    /**
+     * When the link between the servers stays down for longer than the link timeout (lowered to 15 seconds for this
+     * test), each user sees the users of the other room leave, with status code 333, and stays in their own room.
+     */
+    @Test
+    @Tag("fmuc-R59")
+    @Tag("fmuc-R61")
+    void usersSeeTheOtherSideLeaveWhenTheLinkStaysDownForLongerThanTheLinkTimeout() throws Exception {
+        // Arrange
+        linkTimeoutLowered = true;
+        for (final Side side : List.of(FIRST, SECOND)) {
+            side.console().setSystemProperty(LINK_TIMEOUT_PROPERTY, "15");
+        }
+        final Federated federated = federate();
+
+        // Act
+        relayCut = true;
+        cutRelay();
+        Thread.sleep(BREAK_SETTLE.toMillis());
+        // Each room learns that the link is down from a message that comes back.
+        federated.first().room.sendMessage(prefix + "sent-during-the-break-in-muc2");
+        federated.second().room.sendMessage(prefix + "sent-during-the-break-in-muc4");
+        final boolean firstSawLeave = federated.first().awaitOccupant(federated.second().nickname, false, LOSS_TIMEOUT);
+        final boolean secondSawLeave = federated.second().awaitOccupant(federated.first().nickname, false, LOSS_TIMEOUT);
+
+        // Assert
+        Assertions.assertAll(
+                () -> Assertions.assertTrue(firstSawLeave, "A user in " + FIRST.where() + " still saw " + federated.second().nickname + " " + LOSS_TIMEOUT.toSeconds()
+                        + " seconds after the link went down, with the link timeout at 15 seconds."),
+                () -> Assertions.assertTrue(secondSawLeave, "A user in " + SECOND.where() + " still saw " + federated.first().nickname + " " + LOSS_TIMEOUT.toSeconds()
+                        + " seconds after the link went down, with the link timeout at 15 seconds."),
+                () -> Assertions.assertTrue(leftWithStatus333(federated.first(), federated.second().nickname), "The users of the other room are shown as leaving with status code 333. Presences received in "
+                        + FIRST.where() + ": " + federated.first().describePresencesOf(federated.second().nickname) + "."),
+                () -> Assertions.assertTrue(leftWithStatus333(federated.second(), federated.first().nickname), "The users of the other room are shown as leaving with status code 333. Presences received in "
+                        + SECOND.where() + ": " + federated.second().describePresencesOf(federated.first().nickname) + "."),
+                () -> Assertions.assertTrue(federated.first().room.isJoined() && federated.second().room.isJoined(), "Each user stays in their own room."));
+    }
+
+    private static boolean sawLeave(Occupant viewer, String nickname, int presencesBefore) {
+        synchronized (viewer.presences) {
+            return viewer.presences.subList(presencesBefore, viewer.presences.size()).stream()
+                    .anyMatch(presence -> presence.getType() == Presence.Type.unavailable && nickname.equals(presence.getFrom().getResourceOrEmpty().toString()));
+        }
+    }
+
+    private static boolean leftWithStatus333(Occupant viewer, String nickname) {
+        synchronized (viewer.presences) {
+            return viewer.presences.stream()
+                    .filter(presence -> presence.getType() == Presence.Type.unavailable && nickname.equals(presence.getFrom().getResourceOrEmpty().toString()))
+                    .map(MUCUser::from)
+                    .anyMatch(user -> user != null && user.getStatus().contains(MUCUser.Status.create(333)));
+        }
     }
 }
