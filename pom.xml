@@ -259,6 +259,16 @@
                      rooms. 2.8.0 requires Openfire 5.1.0 or later. -->
                 <monitoring-plugin.version>2.8.0</monitoring-plugin.version>
                 <openfire.it.fmuc.plugin-directory>${project.build.directory}/fmuc-plugins</openfire.it.fmuc.plugin-directory>
+                <!-- A JUnit tag expression for FMUC tests that are left out of the run. Each FMUC test is tagged with the
+                     rules of the FMUC profile (Openfire, doc/plans) that it proves ("fmuc-R17") and with the other
+                     rules that it cannot pass without ("fmuc-needs-R26"), so that a run can leave out the tests of rules
+                     that are not implemented yet: -Dopenfire.it.fmuc.excluded="fmuc-R17 | fmuc-needs-R17". The default
+                     is a tag that no test carries, which leaves nothing out. -->
+                <openfire.it.fmuc.excluded>fmuc-excludes-nothing</openfire.it.fmuc.excluded>
+                <!-- Diagnostic classes (tagged "fmuc-diagnostic") measure and record what Openfire does and prove no
+                     rule, so they are left out unless asked for:
+                     -Dopenfire.it.fmuc.diagnostics=fmuc-excludes-nothing -Dit.test=FmucLinkMeasurementIT. -->
+                <openfire.it.fmuc.diagnostics>fmuc-diagnostic</openfire.it.fmuc.diagnostics>
             </properties>
             <build>
                 <plugins>
@@ -323,6 +333,7 @@
                                 </goals>
                                 <configuration>
                                     <groups>fmuc</groups>
+                                    <excludedGroups>(${openfire.it.fmuc.excluded}) | ${openfire.it.fmuc.diagnostics}</excludedGroups>
                                     <systemPropertyVariables>
                                         <openfire.it.s2s-authentication>dialback</openfire.it.s2s-authentication>
                                         <!-- The servers reach each other through the relay, so that the FMUC tests can

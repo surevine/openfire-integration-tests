@@ -215,6 +215,15 @@ public class FakeFmucNode implements AutoCloseable {
     }
 
     /**
+     * Sends a stanza exactly as given: nothing is added to it and nothing in it is checked.
+     *
+     * @param xml the stanza, as XML
+     */
+    public void sendRaw(final String xml) throws IOException {
+        write(xml);
+    }
+
+    /**
      * Waits until the joined room has answered the request to join it, with a rejection, or with its occupants, its
      * history and its subject, and returns what it sent.
      *
