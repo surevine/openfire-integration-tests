@@ -20,7 +20,10 @@ VALUES ('xmpp.muc.room.fmuc.enabled', 'true')
 -- (30), a failed join is retried after 2, doubling to 10 (5 and 60), a probe follows what was sent after 1 (5), an idle
 -- link is probed every 20 (300), and a probe that is not answered within 10 is a failure (30). The tests' expectations
 -- about the link (how soon a failure is noticed, and how soon a federation is re-established and what it recovers)
--- assume these timings. Openfire 5.2.0 and earlier have none of these properties and ignore them.
+-- assume these timings. The link timeout keeps its default of two minutes: the tests of a silent network failure of 20
+-- seconds need it to stay well above that. A test of what happens when the link timeout passes lowers
+-- xmpp.muc.room.fmuc.link.timeout in the admin console and restores it. Openfire 5.2.0 and earlier have none of these
+-- properties and ignore them.
 INSERT INTO ofProperty (name, propValue) VALUES
     ('xmpp.muc.room.fmuc.join.timeout', '10'),
     ('xmpp.muc.room.fmuc.retry.initial', '2'),

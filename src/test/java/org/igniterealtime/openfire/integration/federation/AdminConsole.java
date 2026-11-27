@@ -16,6 +16,7 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -26,11 +27,12 @@ import java.util.stream.Collectors;
  * posts the forms of the pages that change settings that cannot be changed over XMPP, with the CSRF token that each page
  * hands out.
  *
- * Used by the FMUC tests only to post two forms: the Federation page of a room, to change its federation settings, and
- * the System Properties page, to change a system property, because nothing else can change those settings on a running
- * server. The tests read no state from the console's pages: what they assert, they observe over XMPP or in the
- * servers' logs. Each server has its own instance: the consoles of both servers are on localhost, so they would
- * otherwise share cookies.
+ * Used by the FMUC tests to post the forms that change settings that nothing else can change on a running server: the
+ * Federation page of a room (its federation settings, and stopping a federation), the System Properties page and the
+ * Idle User Settings page of a conference service. The tests that check the Federation page itself, and those that need
+ * to know what the server holds where XMPP does not show it (such as whether it holds the same nickname twice), also
+ * read what a room's Federation and Occupants pages show. Each server has its own instance: the consoles of both
+ * servers are on localhost, so they would otherwise share cookies.
  *
  * A session that the server no longer knows, such as after the server was restarted, is replaced by logging in again.
  */
@@ -47,6 +49,14 @@ public class AdminConsole {
     private static final Duration UNREACHABLE_WAIT = Duration.ofMinutes(2);
 
     private static final Pattern CSRF_FIELD = Pattern.compile("name=\"csrf\" value=\"([^\"]*)\"");
+    /**
+     * The name of the field of a room's Federation page that holds the rooms that may join the room: a text area with
+     * one bare room address on each line.
+     */
+    public static final String PERMITTED_ROOMS_PARAMETER = "roomconfig_fmuc_inbound_jids";
+
+    private static final Pattern PERMITTED_ROOMS_FIELD = Pattern.compile("(?s)<textarea[^>]*name=\"" + PERMITTED_ROOMS_PARAMETER + "\"[^>]*>(.*?)</textarea>");
+
     private static final Pattern PROPERTY_SAVED = Pattern.compile("The property \\S+ was (created|updated)");
 
     private final String base;
@@ -98,6 +108,46 @@ public class AdminConsole {
      */
     public void setRoomFederation(final String room, final boolean enabled, final String outboundPeer) throws IOException, InterruptedException {
         final String page = "muc-room-federation.jsp";
+        final String html = get(page + "?roomJID=" + encode(room));
+        final Map<String, String> form = new LinkedHashMap<>();
+        form.put("roomJID", room);
+        form.put("csrf", csrfCookie());
+        form.put("save", "true");
+        if (enabled) {
+            form.put("fmuc-enabled", "on");
+        }
+        form.put("roomconfig_fmuc_outbound_jid", outboundPeer == null ? "" : outboundPeer);
+        // A page that has a field for the rooms that may join this room is sent back what it shows, so that saving the
+        // page does not change that list.
+        final Matcher permitted = PERMITTED_ROOMS_FIELD.matcher(html);
+        if (permitted.find()) {
+            form.put(PERMITTED_ROOMS_PARAMETER, unescape(permitted.group(1)).trim());
+        }
+        final HttpResponse<String> response = post(page, form);
+        final String location = response.headers().firstValue("Location").orElse("");
+        if (response.statusCode() != 302 || !location.contains("success=true")) {
+            throw new IllegalStateException("The admin console at " + base + " did not save the federation settings of " + room
+                    + " (HTTP " + response.statusCode() + ", Location '" + location + "').");
+        }
+        logger.info("Admin console {}: federation of {} set to enabled={}, outbound peer={}.", base, room, enabled, outboundPeer);
+    }
+
+    /**
+     * Submits the Federation page of a room with all three of its settings, as an administrator who fills in the form
+     * and clicks Save would, and reports what the page answered instead of throwing when it refuses the settings.
+     *
+     * The rooms that may join the room are the field {@value #PERMITTED_ROOMS_PARAMETER}: a text area with one bare
+     * room address on each line.
+     *
+     * @param room           the address of the room
+     * @param enabled        whether federation is allowed for the room
+     * @param outboundPeer   the address of the room that this room joins, or {@code null} for none
+     * @param permittedRooms the addresses of the rooms that may join this room
+     * @return whether the page saved the settings, and the text of the page that it answered with
+     */
+    public SaveResult saveRoomFederation(final String room, final boolean enabled, final String outboundPeer, final List<String> permittedRooms)
+            throws IOException, InterruptedException {
+        final String page = "muc-room-federation.jsp";
         get(page + "?roomJID=" + encode(room));
         final Map<String, String> form = new LinkedHashMap<>();
         form.put("roomJID", room);
@@ -107,13 +157,119 @@ public class AdminConsole {
             form.put("fmuc-enabled", "on");
         }
         form.put("roomconfig_fmuc_outbound_jid", outboundPeer == null ? "" : outboundPeer);
+        form.put(PERMITTED_ROOMS_PARAMETER, String.join("\n", permittedRooms));
         final HttpResponse<String> response = post(page, form);
         final String location = response.headers().firstValue("Location").orElse("");
-        if (response.statusCode() != 302 || !location.contains("success=true")) {
-            throw new IllegalStateException("The admin console at " + base + " did not save the federation settings of " + room
+        final boolean saved = response.statusCode() == 302 && location.contains("success=true");
+        final String text = saved ? "" : text(response.body());
+        logger.info("Admin console {}: federation of {} submitted with enabled={}, outbound peer={}, permitted rooms={}: {}.", base, room, enabled,
+                outboundPeer, permittedRooms, saved ? "saved" : "not saved (" + text + ")");
+        return new SaveResult(saved, text);
+    }
+
+    /**
+     * Whether a page saved what was submitted, and the text of the page that it answered with when it did not.
+     */
+    public record SaveResult(boolean saved, String pageText) {
+    }
+
+    /**
+     * The rooms that may join a room, as the Federation page of the room shows them in its field
+     * {@value #PERMITTED_ROOMS_PARAMETER}.
+     *
+     * @return the addresses, in the order shown, or {@code null} if the page has no such field
+     */
+    public List<String> permittedRooms(final String room) throws IOException, InterruptedException {
+        final Matcher permitted = PERMITTED_ROOMS_FIELD.matcher(get("muc-room-federation.jsp?roomJID=" + encode(room)));
+        if (!permitted.find()) {
+            return null;
+        }
+        return unescape(permitted.group(1)).lines().map(String::trim).filter(line -> !line.isEmpty()).toList();
+    }
+
+    /**
+     * Stops the federation of a room with one peer, as an administrator who clicks the stop link beside that peer on
+     * the Federation page of the room would.
+     *
+     * @param room the address of the room
+     * @param peer the address of the room that it is federated with
+     */
+    public void stopRoomFederation(final String room, final String peer) throws IOException, InterruptedException {
+        get("muc-room-federation.jsp?roomJID=" + encode(room));
+        final HttpResponse<String> response = send(HttpRequest.newBuilder(URI.create(base + "muc-room-federation.jsp?roomJID=" + encode(room)
+                + "&stopSession=" + encode(peer) + "&csrf=" + encode(csrfCookie()))).GET().build());
+        if (response.statusCode() != 200 && response.statusCode() != 302) {
+            throw new IllegalStateException("The admin console at " + base + " did not stop the federation of " + room + " with " + peer
+                    + " (HTTP " + response.statusCode() + ").");
+        }
+        logger.info("Admin console {}: federation of {} with {} stopped.", base, room, peer);
+    }
+
+    /**
+     * Sets after how many minutes without activity a conference service removes an occupant from its rooms (the "kick
+     * idle users" setting of the service's Idle User Settings page, muc-tasks.jsp), and switches the idle ping on with
+     * the same time or off.
+     *
+     * @param service        the name of the conference service (such as "conference")
+     * @param minutesOrNull  the idle time in minutes, or {@code null} to switch both the kick and the ping off
+     * @throws IllegalStateException if the page does not report the settings as saved
+     */
+    public void setIdleUserSettings(final String service, final Integer minutesOrNull) throws IOException, InterruptedException {
+        final String page = "muc-tasks.jsp";
+        get(page + "?mucname=" + encode(service));
+        final Map<String, String> form = new LinkedHashMap<>();
+        form.put("csrf", csrfCookie());
+        form.put("mucname", service);
+        form.put("idleSettings", "true");
+        if (minutesOrNull != null) {
+            form.put("kickEnabled", "true");
+            form.put("idletime", String.valueOf(minutesOrNull));
+            form.put("pingEnabled", "true");
+            form.put("pingtime", String.valueOf(minutesOrNull));
+        }
+        final HttpResponse<String> response = post(page, form);
+        final String location = response.headers().firstValue("Location").orElse("");
+        if (response.statusCode() != 302 || !location.contains("idleSettingSuccess=true")) {
+            throw new IllegalStateException("The admin console at " + base + " did not save the idle user settings of " + service
                     + " (HTTP " + response.statusCode() + ", Location '" + location + "').");
         }
-        logger.info("Admin console {}: federation of {} set to enabled={}, outbound peer={}.", base, room, enabled, outboundPeer);
+        logger.info("Admin console {}: idle kick and idle ping of {} set to {} minute(s).", base, service, minutesOrNull);
+    }
+
+    /**
+     * The text of the Federation page of a room (its HTML with the tags removed), which lists the room's ongoing
+     * federation: the room it joined, and the rooms that joined it.
+     */
+    public String roomFederationText(final String room) throws IOException, InterruptedException {
+        return text(get("muc-room-federation.jsp?roomJID=" + encode(room)));
+    }
+
+    private static String text(final String html) {
+        return html.replaceAll("(?s)<script.*?</script>", " ")
+                .replaceAll("<[^>]+>", " ")
+                .replace("&#64;", "@")
+                .replaceAll("\\s+", " ")
+                .trim();
+    }
+
+    private static String unescape(final String html) {
+        return html.replace("&#64;", "@").replace("&#10;", "\n").replace("&#13;", "").replace("&lt;", "<").replace("&gt;", ">")
+                .replace("&quot;", "\"").replace("&#39;", "'").replace("&#x27;", "'").replace("&amp;", "&");
+    }
+
+    /**
+     * How many occupants of a room have a nickname, as the room's Occupants page lists them (one row per occupant that
+     * the server holds, with the occupant's nickname in a cell of its own). Unlike a client, which keeps one entry per
+     * nickname, this shows whether the server holds the same nickname twice.
+     */
+    public int occupantsWithNickname(final String room, final String nickname) throws IOException, InterruptedException {
+        final String html = get("muc-room-occupants.jsp?roomJID=" + encode(room));
+        final Matcher cell = Pattern.compile("<td>\\s*" + Pattern.quote(nickname) + "\\s*</td>").matcher(html);
+        int count = 0;
+        while (cell.find()) {
+            count++;
+        }
+        return count;
     }
 
     /**
