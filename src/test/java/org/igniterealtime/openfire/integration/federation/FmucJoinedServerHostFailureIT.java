@@ -19,14 +19,4 @@ public class FmucJoinedServerHostFailureIT extends BaseFmucRestartIT {
     protected Failure failure() {
         return Failure.HOST_FAILURE;
     }
-
-    /**
-     * Not an outcome of a host failure, so not a test here (the override carries no test annotation): nothing from
-     * the failed host reaches the survivor's server while it is down, and the only thing in Openfire that notices a
-     * silent server-to-server connection is its idle timeout (30 minutes by default), so no server could show the leave
-     * within the time that the survivor is watched.
-     */
-    @Override
-    void survivorSeesOccupantsOfDownServerLeaveWhileItIsDown() {
-    }
 }

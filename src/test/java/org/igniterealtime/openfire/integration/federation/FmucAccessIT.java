@@ -85,6 +85,7 @@ public class FmucAccessIT extends BaseFmucIT {
      * muc2 refuses muc3's request to join it: a user in muc2 does not see the user who joined muc3 as an occupant.
      */
     @Test
+    @Tag("fmuc-R3")
     void roomThatIsNotAConfiguredPeerCannotJoinFederatedRoom() throws Exception {
         // Arrange, Act
         final Rooms rooms = joinAll(MucEnterConfiguration.Builder::requestNoHistory);
@@ -101,6 +102,7 @@ public class FmucAccessIT extends BaseFmucIT {
      * A user who joins muc3 does not see the occupants of muc2, nor those of muc4 that muc2 knows of.
      */
     @Test
+    @Tag("fmuc-R3")
     void userInUnlistedRoomDoesNotSeeOccupantsOfFederatedRoom() throws Exception {
         // Arrange, Act
         final Rooms rooms = joinAll(MucEnterConfiguration.Builder::requestNoHistory);
@@ -122,6 +124,7 @@ public class FmucAccessIT extends BaseFmucIT {
      * A message sent in muc2 is not seen by a user in muc3.
      */
     @Test
+    @Tag("fmuc-R3")
     void userInUnlistedRoomDoesNotReceiveMessagesSentInFederatedRoom() throws Exception {
         // Arrange
         final Rooms rooms = joinAll(MucEnterConfiguration.Builder::requestNoHistory);
@@ -143,6 +146,7 @@ public class FmucAccessIT extends BaseFmucIT {
      * A message sent in muc4, which muc2 joined, is not passed on by muc2 to a user in muc3.
      */
     @Test
+    @Tag("fmuc-R3")
     void userInUnlistedRoomDoesNotReceiveMessagesSentInPeerRoom() throws Exception {
         // Arrange
         final Rooms rooms = joinAll(MucEnterConfiguration.Builder::requestNoHistory);
@@ -164,6 +168,7 @@ public class FmucAccessIT extends BaseFmucIT {
      * A message sent in muc3 is not seen by the users in muc2 and muc4.
      */
     @Test
+    @Tag("fmuc-R3")
     void messagesSentInUnlistedRoomAreNotSeenInFederatedRooms() throws Exception {
         // Arrange
         final Rooms rooms = joinAll(MucEnterConfiguration.Builder::requestNoHistory);
@@ -192,6 +197,8 @@ public class FmucAccessIT extends BaseFmucIT {
      * rather than with its occupants, history and subject.
      */
     @Test
+    @Tag("fmuc-R3")
+    @Tag("fmuc-R4")
     void unlistedRoomOfAnotherNodeIsRejected() throws Exception {
         // Arrange
         federate();
@@ -213,6 +220,7 @@ public class FmucAccessIT extends BaseFmucIT {
      * muc4 that muc2 knows of).
      */
     @Test
+    @Tag("fmuc-R3")
     void unlistedRoomOfAnotherNodeIsNotSentTheOccupantsOfFederatedRoom() throws Exception {
         // Arrange
         final Federated federated = federate();
@@ -241,6 +249,7 @@ public class FmucAccessIT extends BaseFmucIT {
      * to join is not sent to it.
      */
     @Test
+    @Tag("fmuc-R3")
     void unlistedRoomOfAnotherNodeIsNotSentTheHistoryOfFederatedRoom() throws Exception {
         // Arrange: a message in muc2 before the room asks to join it.
         final Federated federated = federate();
@@ -263,6 +272,7 @@ public class FmucAccessIT extends BaseFmucIT {
      * muc2 does not send a room that its list does not name the messages sent in muc2 after the room asked to join.
      */
     @Test
+    @Tag("fmuc-R3")
     void unlistedRoomOfAnotherNodeIsNotSentLaterMessagesOfFederatedRoom() throws Exception {
         // Arrange
         final Federated federated = federate();

@@ -134,6 +134,7 @@ public class FmucResilienceIT extends BaseFmucIT {
      * restored, a new message sent in either room is seen in the other.
      */
     @Test
+    @Tag("fmuc-baseline-R56")
     void newMessagesCrossAfterLinkBetweenServersIsRestored() throws Exception {
         // Arrange
         final Federated federated = federate();
@@ -162,6 +163,9 @@ public class FmucResilienceIT extends BaseFmucIT {
      * the XEP does not require it.
      */
     @Test
+    @Tag("fmuc-R63")
+    @Tag("fmuc-R62")
+    @Tag("fmuc-R65")
     void messagesSentWhileLinkWasDownArriveOnceItIsRestored() throws Exception {
         // Arrange
         final Federated federated = federate();
@@ -227,6 +231,7 @@ public class FmucResilienceIT extends BaseFmucIT {
      * rides out. The time it took is logged ("Observed: after ... probe round(s)").
      */
     @Test
+    @Tag("fmuc-baseline-R56")
     void newMessagesCrossAfterShortSilentNetworkFailure() throws Exception {
         assertNewMessagesCrossAfterSilentFailure(SilentOutage.SHORT);
     }
@@ -237,6 +242,7 @@ public class FmucResilienceIT extends BaseFmucIT {
      * failure.
      */
     @Test
+    @Tag("fmuc-baseline-R67")
     void newMessagesCrossAfterLongSilentNetworkFailure() throws Exception {
         assertNewMessagesCrossAfterSilentFailure(SilentOutage.LONG);
     }
@@ -250,6 +256,7 @@ public class FmucResilienceIT extends BaseFmucIT {
      * afterwards is a decision of this project; the XEP does not require it.
      */
     @Test
+    @Tag("fmuc-baseline-R65")
     void messagesSentDuringShortSilentNetworkFailureArrive() throws Exception {
         assertMessagesSentDuringSilentFailureArrive(SilentOutage.SHORT);
     }
@@ -263,6 +270,9 @@ public class FmucResilienceIT extends BaseFmucIT {
      * afterwards is a decision of this project; the XEP does not require it.
      */
     @Test
+    @Tag("fmuc-R63")
+    @Tag("fmuc-R62")
+    @Tag("fmuc-R55")
     void messagesSentDuringLongSilentNetworkFailureArrive() throws Exception {
         assertMessagesSentDuringSilentFailureArrive(SilentOutage.LONG);
     }
@@ -275,6 +285,8 @@ public class FmucResilienceIT extends BaseFmucIT {
      * failure, just before it ends.
      */
     @Test
+    @Tag("fmuc-baseline-R61")
+    @Tag("fmuc-baseline-R57")
     void usersSeeNoChangeDuringShortSilentNetworkFailure() throws Exception {
         // Arrange
         final SilentOutage outage = SilentOutage.SHORT;
@@ -406,6 +418,7 @@ public class FmucResilienceIT extends BaseFmucIT {
      * console, while a user is in each room. The users stay in their rooms, and messages cross again.
      */
     @Test
+    @Tag("fmuc-baseline-R51")
     void roomsReconnectAfterRoomFederationIsSwitchedOffAndOnOnFirstServer() throws Exception {
         assertReconnectAfterSwitchingOffAndOn(FIRST, false);
     }
@@ -414,6 +427,9 @@ public class FmucResilienceIT extends BaseFmucIT {
      * As {@link #roomsReconnectAfterRoomFederationIsSwitchedOffAndOnOnFirstServer()}, for muc4 on the second server.
      */
     @Test
+    @Tag("fmuc-R51")
+    @Tag("fmuc-R52")
+    @Tag("fmuc-R14")
     void roomsReconnectAfterRoomFederationIsSwitchedOffAndOnOnSecondServer() throws Exception {
         assertReconnectAfterSwitchingOffAndOn(SECOND, false);
     }
@@ -424,6 +440,7 @@ public class FmucResilienceIT extends BaseFmucIT {
      * again.
      */
     @Test
+    @Tag("fmuc-baseline-R51")
     void roomsReconnectAfterFmucIsSwitchedOffAndOnOnFirstServer() throws Exception {
         assertReconnectAfterSwitchingOffAndOn(FIRST, true);
     }
@@ -432,6 +449,9 @@ public class FmucResilienceIT extends BaseFmucIT {
      * As {@link #roomsReconnectAfterFmucIsSwitchedOffAndOnOnFirstServer()}, on the second server.
      */
     @Test
+    @Tag("fmuc-R51")
+    @Tag("fmuc-R52")
+    @Tag("fmuc-R14")
     void roomsReconnectAfterFmucIsSwitchedOffAndOnOnSecondServer() throws Exception {
         assertReconnectAfterSwitchingOffAndOn(SECOND, true);
     }
@@ -505,6 +525,7 @@ public class FmucResilienceIT extends BaseFmucIT {
      * seen leaving by a user in muc4 on the second server.
      */
     @Test
+    @Tag("fmuc-baseline-R21")
     void droppedClientOnFirstServerIsSeenLeavingOnSecondServer() throws Exception {
         assertDroppedClientSeenLeaving(FIRST, SECOND);
     }
@@ -513,6 +534,7 @@ public class FmucResilienceIT extends BaseFmucIT {
      * As {@link #droppedClientOnFirstServerIsSeenLeavingOnSecondServer()}, from the second server to the first.
      */
     @Test
+    @Tag("fmuc-baseline-R21")
     void droppedClientOnSecondServerIsSeenLeavingOnFirstServer() throws Exception {
         assertDroppedClientSeenLeaving(SECOND, FIRST);
     }

@@ -62,6 +62,7 @@ public class FmucOccupantsIT extends BaseFmucIT {
      * A user who joins muc2 on the first server is seen as an occupant by a user in muc4 on the second.
      */
     @Test
+    @Tag("fmuc-baseline-R18")
     void occupantJoiningOnFirstServerIsSeenOnSecondServer() throws Exception {
         assertJoinSeen(FIRST, SECOND);
     }
@@ -70,6 +71,7 @@ public class FmucOccupantsIT extends BaseFmucIT {
      * A user who joins muc4 on the second server is seen as an occupant by a user in muc2 on the first.
      */
     @Test
+    @Tag("fmuc-baseline-R18")
     void occupantJoiningOnSecondServerIsSeenOnFirstServer() throws Exception {
         assertJoinSeen(SECOND, FIRST);
     }
@@ -155,6 +157,7 @@ public class FmucOccupantsIT extends BaseFmucIT {
      * A user who leaves muc2 on the first server is seen leaving by a user in muc4 on the second.
      */
     @Test
+    @Tag("fmuc-baseline-R21")
     void occupantLeavingOnFirstServerIsSeenLeavingOnSecondServer() throws Exception {
         assertLeaveSeen(FIRST, SECOND);
     }
@@ -163,6 +166,7 @@ public class FmucOccupantsIT extends BaseFmucIT {
      * A user who leaves muc4 on the second server is seen leaving by a user in muc2 on the first.
      */
     @Test
+    @Tag("fmuc-baseline-R21")
     void occupantLeavingOnSecondServerIsSeenLeavingOnFirstServer() throws Exception {
         assertLeaveSeen(SECOND, FIRST);
     }
@@ -194,6 +198,7 @@ public class FmucOccupantsIT extends BaseFmucIT {
      * the first.
      */
     @Test
+    @Tag("fmuc-baseline-R18")
     void lateJoinerOnSecondServerSeesOccupantsOfFirstServer() throws Exception {
         assertLateJoinerSeesOccupant(SECOND, FIRST);
     }
@@ -203,6 +208,7 @@ public class FmucOccupantsIT extends BaseFmucIT {
      * second.
      */
     @Test
+    @Tag("fmuc-baseline-R9")
     void lateJoinerOnFirstServerSeesOccupantsOfSecondServer() throws Exception {
         assertLateJoinerSeesOccupant(FIRST, SECOND);
     }
@@ -227,6 +233,7 @@ public class FmucOccupantsIT extends BaseFmucIT {
      * the second.
      */
     @Test
+    @Tag("fmuc-baseline-R10")
     void joinerWhoStartsFederationOnFirstServerSeesOccupantsOfSecondServer() throws Exception {
         // Arrange
         startWithoutFederation();
@@ -247,6 +254,7 @@ public class FmucOccupantsIT extends BaseFmucIT {
      * already in muc4 on the second.
      */
     @Test
+    @Tag("fmuc-baseline-R7")
     void joinerWhoStartsFederationOnFirstServerIsSeenOnSecondServer() throws Exception {
         // Arrange
         startWithoutFederation();
@@ -269,6 +277,8 @@ public class FmucOccupantsIT extends BaseFmucIT {
      * away, with that text, by a user in muc4 on the second.
      */
     @Test
+    @Tag("fmuc-R19")
+    @Tag("fmuc-R18")
     void statusChangeOnFirstServerIsSeenOnSecondServer() throws Exception {
         assertStatusChangeSeen(FIRST, SECOND);
     }
@@ -278,6 +288,8 @@ public class FmucOccupantsIT extends BaseFmucIT {
      * away, with that text, by a user in muc2 on the first.
      */
     @Test
+    @Tag("fmuc-R19")
+    @Tag("fmuc-R18")
     void statusChangeOnSecondServerIsSeenOnFirstServer() throws Exception {
         assertStatusChangeSeen(SECOND, FIRST);
     }
@@ -308,6 +320,7 @@ public class FmucOccupantsIT extends BaseFmucIT {
      * user in muc4 on the second.
      */
     @Test
+    @Tag("fmuc-R17")
     void occupantJoiningAwayOnFirstServerIsSeenAwayOnSecondServer() throws Exception {
         assertJoinAwaySeen(FIRST, SECOND);
     }
@@ -317,6 +330,7 @@ public class FmucOccupantsIT extends BaseFmucIT {
      * user in muc2 on the first.
      */
     @Test
+    @Tag("fmuc-R17")
     void occupantJoiningAwayOnSecondServerIsSeenAwayOnFirstServer() throws Exception {
         assertJoinAwaySeen(SECOND, FIRST);
     }
@@ -348,6 +362,7 @@ public class FmucOccupantsIT extends BaseFmucIT {
      * A subject that a moderator sets in muc2 on the first server is seen by a user in muc4 on the second.
      */
     @Test
+    @Tag("fmuc-baseline-R32")
     void subjectChangedOnFirstServerIsSeenOnSecondServer() throws Exception {
         assertSubjectChangeSeen(FIRST, SECOND);
     }
@@ -356,6 +371,7 @@ public class FmucOccupantsIT extends BaseFmucIT {
      * A subject that a moderator sets in muc4 on the second server is seen by a user in muc2 on the first.
      */
     @Test
+    @Tag("fmuc-baseline-R32")
     void subjectChangedOnSecondServerIsSeenOnFirstServer() throws Exception {
         assertSubjectChangeSeen(SECOND, FIRST);
     }
@@ -383,6 +399,7 @@ public class FmucOccupantsIT extends BaseFmucIT {
      * first server while federation was in place.
      */
     @Test
+    @Tag("fmuc-R32")
     void lateJoinerOnSecondServerReceivesSubjectSetOnFirstServer() throws Exception {
         assertLateJoinerReceivesSubject(FIRST, SECOND);
     }
@@ -392,6 +409,7 @@ public class FmucOccupantsIT extends BaseFmucIT {
      * second server while federation was in place.
      */
     @Test
+    @Tag("fmuc-R32")
     void lateJoinerOnFirstServerReceivesSubjectSetOnSecondServer() throws Exception {
         assertLateJoinerReceivesSubject(SECOND, FIRST);
     }
@@ -424,6 +442,7 @@ public class FmucOccupantsIT extends BaseFmucIT {
      * set in muc4 on the second server before federation was in place.
      */
     @Test
+    @Tag("fmuc-baseline-R34")
     void joinerWhoStartsFederationOnFirstServerReceivesSubjectSetOnSecondServer() throws Exception {
         // Arrange
         startWithoutFederation();
@@ -448,6 +467,7 @@ public class FmucOccupantsIT extends BaseFmucIT {
      * first server, while federation was in place, before they joined.
      */
     @Test
+    @Tag("fmuc-baseline-R27")
     void lateJoinerOnSecondServerReceivesHistoryFromFirstServer() throws Exception {
         assertLateJoinerReceivesHistory(FIRST, SECOND);
     }
@@ -457,6 +477,7 @@ public class FmucOccupantsIT extends BaseFmucIT {
      * second server, while federation was in place, before they joined.
      */
     @Test
+    @Tag("fmuc-baseline-R27")
     void lateJoinerOnFirstServerReceivesHistoryFromSecondServer() throws Exception {
         assertLateJoinerReceivesHistory(SECOND, FIRST);
     }
@@ -494,6 +515,8 @@ public class FmucOccupantsIT extends BaseFmucIT {
      * history (laterJoinerOnFirstServerReceivesHistoryThatSecondServerHadBeforeFederation) does not depend on it.
      */
     @Test
+    @Tag("fmuc-R36")
+    @Tag("fmuc-R8")
     void joinerWhoStartsFederationOnFirstServerReceivesHistoryOfSecondServer() throws Exception {
         // Arrange
         startWithoutFederation();
@@ -522,6 +545,8 @@ public class FmucOccupantsIT extends BaseFmucIT {
      * shows whether muc2 keeps the history it was sent, whatever it did for the first user.
      */
     @Test
+    @Tag("fmuc-R36")
+    @Tag("fmuc-R35")
     void laterJoinerOnFirstServerReceivesHistoryThatSecondServerHadBeforeFederation() throws Exception {
         // Arrange: a message in muc4 before federation, then a join of muc2 that starts federation.
         startWithoutFederation();

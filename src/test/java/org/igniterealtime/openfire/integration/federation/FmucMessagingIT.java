@@ -25,6 +25,8 @@ public class FmucMessagingIT extends BaseFmucIT {
      * A message that a user of the first server sends in muc2 is seen by a user of the second server in muc4.
      */
     @Test
+    @Tag("fmuc-baseline-R26")
+    @Tag("fmuc-baseline-R27")
     void messageFromFirstServerIsSeenOnSecondServer() throws Exception {
         final Occupant sender = join(XMPP1_PORT, XMPP1_DOMAIN, USER_1, FEDERATED_ROOM_1);
         final Occupant recipient = join(XMPP2_PORT, XMPP2_DOMAIN, USER_4, FEDERATED_ROOM_2);
@@ -36,6 +38,8 @@ public class FmucMessagingIT extends BaseFmucIT {
      * each room is tested as the room in which a message is sent and as the room in which it is seen.
      */
     @Test
+    @Tag("fmuc-baseline-R26")
+    @Tag("fmuc-baseline-R27")
     void messageFromSecondServerIsSeenOnFirstServer() throws Exception {
         final Occupant recipient = join(XMPP1_PORT, XMPP1_DOMAIN, USER_1, FEDERATED_ROOM_1);
         final Occupant sender = join(XMPP2_PORT, XMPP2_DOMAIN, USER_4, FEDERATED_ROOM_2);
@@ -47,6 +51,7 @@ public class FmucMessagingIT extends BaseFmucIT {
      * second server in muc3, which is not federated either.
      */
     @Test
+    @Tag("fmuc-baseline-R1")
     void messageInUnfederatedRoomIsNotSeenOnOtherServer() throws Exception {
         final Occupant sender = join(XMPP1_PORT, XMPP1_DOMAIN, USER_1, UNFEDERATED_ROOM_1);
         final Occupant recipient = join(XMPP2_PORT, XMPP2_DOMAIN, USER_4, UNFEDERATED_ROOM_2);
