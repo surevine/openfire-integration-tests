@@ -1,0 +1,901 @@
+package org.igniterealtime.openfire.integration.federation;
+
+import org.jivesoftware.smack.packet.IQ;
+import org.jivesoftware.smack.packet.Message;
+import org.jivesoftware.smack.packet.Presence;
+import org.jivesoftware.smack.packet.Stanza;
+import org.jivesoftware.smack.packet.StanzaError;
+import org.jivesoftware.smackx.muc.MucEnterConfiguration;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Assertions;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Tag;
+import org.junit.jupiter.api.Test;
+import org.jxmpp.jid.parts.Resourcepart;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import java.time.Duration;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Optional;
+import java.util.UUID;
+
+import static org.igniterealtime.openfire.integration.federation.FederatedTestEnvironment.*;
+
+/**
+ * Wire-level tests of an Openfire room as the joined node of FMUC (XEP-0289, federated MUC): room "permitted" of the
+ * fake FMUC node ({@link FakeFmucNode}), which muc2 on the first server lists as a room that may join it, joins muc2
+ * and exchanges exact stanzas with it, as the FMUC profile of Openfire
+ * (doc/plans/2026-11-28-fmuc-federated-muc-rework.md) defines them.
+ *
+ * Each test puts one user of the first server in muc2 (the member). The node's room contributes occupants whose real
+ * addresses are on the node's own domain, so a stanza that Openfire sent straight to such a user, rather than to the
+ * node's room, would also arrive at the node, where a test can see it.
+ *
+ * Each test is tagged with the rules that it proves ("fmuc-R9") and with rules that it cannot pass without
+ * ("fmuc-needs-R56"). After each test the node's occupants leave, the node disconnects, the users leave, and
+ * federation of muc2 and muc4 is switched off and on again.
+ */
+@Tag("fmuc")
+public class FmucJoinedNodeWireIT extends BaseFmucWireIT {
+    private static final Logger logger = LoggerFactory.getLogger(FmucJoinedNodeWireIT.class);
+
+    // The node's room that muc2 lists as a room that may join it, by name and by address.
+    private static final String NODE_ROOM = FMUC_PERMITTED_PEER_ROOM.substring(0, FMUC_PERMITTED_PEER_ROOM.indexOf('@'));
+    private static final String NODE_ROOM_ADDRESS = FMUC_PERMITTED_PEER_ROOM;
+
+    // The node's room that muc2 does not list.
+    private static final String UNLISTED_NODE_ROOM = FMUC_UNLISTED_PEER_ROOM.substring(0, FMUC_UNLISTED_PEER_ROOM.indexOf('@'));
+
+    private static final Duration JOIN_RESPONSE_TIMEOUT = Duration.ofSeconds(30);
+
+    private Occupant member;
+    private String nodeNickname;
+    private String nodeUser;
+    private final List<String[]> announced = new ArrayList<>();
+    private final List<Step> undo = new ArrayList<>();
+
+    @BeforeEach
+    void memberJoinsAndNodeConnects() throws Exception {
+        if (!isFmuc()) {
+            return;
+        }
+        member = join(XMPP1_PORT, XMPP1_DOMAIN, USER_1, PASSWORD, FEDERATED_ROOM_1, USER_1 + "-" + shortId(), MucEnterConfiguration.Builder::requestNoHistory);
+        connectNode();
+        nodeNickname = "wire-" + shortId();
+        nodeUser = "wire-user-" + shortId() + "@" + node.domain() + "/fake";
+    }
+
+    @AfterEach
+    void restore() throws Exception {
+        if (!isFmuc()) {
+            return;
+        }
+        final List<Exception> problems = new ArrayList<>();
+        for (final Step step : undo) {
+            attempt(problems, step);
+        }
+        undo.clear();
+        attempt(problems, () -> {
+            if (node != null) {
+                for (final String[] occupant : announced) {
+                    node.sendLeave(NODE_ROOM, FEDERATED_ROOM_1, occupant[0], occupant[1]);
+                }
+                node.sendEndNotice(NODE_ROOM, FEDERATED_ROOM_1, false);
+            }
+        });
+        announced.clear();
+        attempt(problems, this::closeNode);
+        attempt(problems, this::leaveAll);
+        attempt(problems, BaseFmucIT::resetFederation);
+        throwIfAny(problems);
+    }
+
+    // --- Helpers ----------------------------------------------------------------------------------------------------
+
+    /**
+     * The node's room asks to join muc2 with its first occupant, in the profile's dialect, and the answer is awaited.
+     */
+    private FakeFmucNode.JoinResponse joinAsNode() throws Exception {
+        announced.add(new String[]{nodeNickname, nodeUser});
+        node.sendJoin(NODE_ROOM, FEDERATED_ROOM_1, nodeNickname, nodeUser, "participant", "none");
+        final Optional<FakeFmucNode.JoinResponse> response = node.awaitJoinResponse(NODE_ROOM, FEDERATED_ROOM_1, JOIN_RESPONSE_TIMEOUT);
+        Assertions.assertTrue(response.isPresent(), "muc2 did not answer the request of " + NODE_ROOM_ADDRESS + ", which it permits to join it, within "
+                + JOIN_RESPONSE_TIMEOUT.toSeconds() + " seconds, so the test could not show anything. The node received: " + FakeFmucNode.describe(node.received()));
+        Assertions.assertFalse(response.get().isRejected(), "muc2 refused the request of " + NODE_ROOM_ADDRESS + ", which it permits to join it, so the "
+                + "test could not show anything. The node received: " + FakeFmucNode.describe(node.received()));
+        Assertions.assertTrue(member.awaitOccupant(nodeNickname, true, DELIVERY_TIMEOUT), member.nickname + " in muc2 did not see " + nodeNickname
+                + ", the occupant of the room that joined, so the test could not show anything.");
+        return response.get();
+    }
+
+    /**
+     * The node announces a further occupant of its room, as the profile has it: a presence without the 'muc' element.
+     */
+    private String[] announce(String nickname, String role, String affiliation, String payload, boolean withJid) throws Exception {
+        final String user = nickname + "@" + node.domain() + "/fake";
+        announced.add(new String[]{nickname, user});
+        node.sendPresence(NODE_ROOM, FEDERATED_ROOM_1 + "/" + nickname, nickname, user, role, affiliation, payload, withJid ? user : null);
+        return new String[]{nickname, user};
+    }
+
+    private String received() {
+        return FakeFmucNode.describe(node.received());
+    }
+
+    // --- R3, R4: who may join, and the refusal ----------------------------------------------------------------------
+
+    @Test
+    @Tag("fmuc-R4")
+    @Tag("fmuc-R3")
+    void refusalIsOnePresenceBetweenBareAddressesWithAReason() throws Exception {
+        node.sendJoin(UNLISTED_NODE_ROOM, FEDERATED_ROOM_1, nodeNickname, nodeUser, "participant", "none");
+
+        final Optional<Stanza> refusal = node.await(FakeFmucNode::isRejection, JOIN_RESPONSE_TIMEOUT);
+        Thread.sleep(QUIET.toMillis());
+
+        Assertions.assertTrue(refusal.isPresent(), "muc2 did not refuse the request of a room that it does not list. The node received: " + received());
+        final List<Stanza> all = node.receivedFrom(FEDERATED_ROOM_1, UNLISTED_NODE_ROOM);
+        Assertions.assertAll(
+                () -> Assertions.assertEquals(FEDERATED_ROOM_1, refusal.get().getFrom().toString(), "A refusal comes from the room's bare address."),
+                () -> Assertions.assertEquals(FMUC_UNLISTED_PEER_ROOM, refusal.get().getTo().toString(), "A refusal goes to the joining room's bare address, not to the full address the request came from."),
+                () -> Assertions.assertNotNull(FakeFmucNode.attributeOf(refusal.get(), "fmuc", "xmlns"), "A refusal carries an fmuc element."),
+                () -> Assertions.assertTrue(FakeFmucNode.xml(refusal.get()).matches("(?s).*<reject[^>]*>[^<]+</reject>.*"), "A refusal carries a reason: " + FakeFmucNode.xml(refusal.get())),
+                () -> Assertions.assertEquals(1, all.size(), "A join request that may not be accepted is answered with one presence and nothing else: " + FakeFmucNode.describe(all)));
+    }
+
+    // --- R9, R34, R35: the answer -------------------------------------------------------------------------------------
+
+    @Test
+    @Tag("fmuc-R9")
+    void answerIsTheOccupantsThenTheSubjectToTheJoiningRoomsBareAddress() throws Exception {
+        final FakeFmucNode.JoinResponse response = joinAsNode();
+
+        final List<Stanza> answer = node.receivedFrom(FEDERATED_ROOM_1, NODE_ROOM);
+        final Optional<Presence> memberPresence = response.occupants().stream().filter(presence -> member.nickname.equals(nicknameOf(presence))).findFirst();
+        Assertions.assertAll(
+                () -> Assertions.assertTrue(answer.stream().allMatch(stanza -> NODE_ROOM_ADDRESS.equals(stanza.getTo().toString())),
+                        "Every stanza of the answer goes to the joining room's bare address: " + FakeFmucNode.describe(answer)),
+                () -> Assertions.assertTrue(memberPresence.isPresent(), "The answer lists the occupant of muc2: " + FakeFmucNode.describe(answer)),
+                () -> Assertions.assertEquals(member.connection.getUser().toString(), FakeFmucNode.fmucFrom(memberPresence.get()), "An occupant's presence names the user's real address in its fmuc element."),
+                () -> Assertions.assertTrue(response.occupants().stream().noneMatch(presence -> nodeNickname.equals(nicknameOf(presence))),
+                        "The occupant named in the request is not sent back to the joining node: " + FakeFmucNode.describe(answer)),
+                () -> Assertions.assertEquals(FEDERATED_ROOM_1, response.subject().getFrom().toString(), "The subject of the answer comes from the room's bare address."),
+                () -> Assertions.assertTrue(answer.indexOf(response.subject()) > answer.indexOf(memberPresence.get()), "The occupants come before the subject."));
+    }
+
+    @Test
+    @Tag("fmuc-R34")
+    void subjectOfTheAnswerCarriesTheTimeItWasSet() throws Exception {
+        final FakeFmucNode.JoinResponse response = joinAsNode();
+
+        final String delay = FakeFmucNode.attributeOf(response.subject(), "delay", "stamp");
+        final String stamp = FakeFmucNode.fmucAttribute(response.subject(), "sync_stamp");
+        Assertions.assertAll(
+                () -> Assertions.assertNotNull(delay, "The subject at a join carries a delayed-delivery element: " + FakeFmucNode.xml(response.subject())),
+                () -> Assertions.assertNotNull(stamp, "The subject at a join carries sync_stamp: " + FakeFmucNode.xml(response.subject())),
+                () -> Assertions.assertEquals(parseStamp(delay), parseStamp(stamp), "Both state the time the subject was set."));
+    }
+
+    @Test
+    @Tag("fmuc-R35")
+    @Tag("fmuc-R28")
+    void historyIsSentWithItsOriginalTimeAndIdentity() throws Exception {
+        final String body = prefix + "said-before-the-node-joined";
+        final Instant before = Instant.now().minusSeconds(2);
+        member.room.sendMessage(body);
+        Assertions.assertTrue(member.awaitBody(body, DELIVERY_TIMEOUT).isPresent(), "The member did not see their own message, so the test could not show anything.");
+
+        final FakeFmucNode.JoinResponse response = joinAsNode();
+
+        final Optional<Message> history = response.history().stream().filter(message -> FakeFmucNode.hasBody(message, body)).findFirst();
+        Assertions.assertTrue(history.isPresent(), "The joined node sends the messages in the room's history: " + received());
+        final String delay = FakeFmucNode.attributeOf(history.get(), "delay", "stamp");
+        Assertions.assertAll(
+                () -> Assertions.assertEquals(NODE_ROOM_ADDRESS, history.get().getTo().toString(), "History goes to the joining room's bare address."),
+                () -> Assertions.assertEquals(member.nickname, nicknameOf(history.get()), "A history message comes from its author's occupant address."),
+                () -> Assertions.assertNotNull(delay, "Each history message carries its original time as a delayed-delivery element: " + FakeFmucNode.xml(history.get())),
+                () -> Assertions.assertTrue(!parseStamp(delay).isBefore(before) && !parseStamp(delay).isAfter(Instant.now()), "The delayed-delivery element states the time the message was sent: " + delay),
+                () -> Assertions.assertTrue(isUuid(FakeFmucNode.fmucAttribute(history.get(), "origin_id")), "A history message carries its identity as origin_id: " + FakeFmucNode.xml(history.get())));
+    }
+
+    @Test
+    @Tag("fmuc-R35")
+    void historyRequestOfTheJoinRequestIsHonoured() throws Exception {
+        final String body = prefix + "not-asked-for";
+        member.room.sendMessage(body);
+        Assertions.assertTrue(member.awaitBody(body, DELIVERY_TIMEOUT).isPresent(), "The member did not see their own message, so the test could not show anything.");
+        announced.add(new String[]{nodeNickname, nodeUser});
+
+        node.sendRaw("<presence from='" + NODE_ROOM_ADDRESS + "/" + nodeNickname + "' to='" + FEDERATED_ROOM_1 + "/" + nodeNickname + "'>"
+                + "<x xmlns='http://jabber.org/protocol/muc'><history maxstanzas='0'/></x>"
+                + "<x xmlns='http://jabber.org/protocol/muc#user'><item affiliation='none' role='participant'/></x>"
+                + "<fmuc xmlns='" + FakeFmucNode.FMUC_NAMESPACE + "' from='" + nodeUser + "' initial='true' sync_stamp='" + FakeFmucNode.stamp(Instant.now()) + "'/></presence>");
+        final Optional<FakeFmucNode.JoinResponse> response = node.awaitJoinResponse(NODE_ROOM, FEDERATED_ROOM_1, JOIN_RESPONSE_TIMEOUT);
+
+        Assertions.assertTrue(response.isPresent() && !response.get().isRejected(), "muc2 did not answer the join request: " + received());
+        Assertions.assertTrue(response.get().history().isEmpty(), "A joining node that asks for no history (maxstanzas='0') is sent none: " + FakeFmucNode.describe(response.get().history()));
+    }
+
+    // --- R15, R16: joining again ----------------------------------------------------------------------------------------
+
+    @Test
+    @Tag("fmuc-R15")
+    void joinRequestWithTheMarkerFromAFederatedNodeIsAnsweredAgainAndAppliedByDifference() throws Exception {
+        joinAsNode();
+        final String[] other = announce("gone-" + shortId(), "participant", "none", "", true);
+        Assertions.assertTrue(member.awaitOccupant(other[0], true, DELIVERY_TIMEOUT), "The member did not see the node's second occupant, so the test could not show anything.");
+        final int presencesBefore = member.presences.size();
+        node.forgetReceived();
+
+        // The node has "restarted": it joins again with its first occupant, and never announces the second again.
+        node.sendJoin(NODE_ROOM, FEDERATED_ROOM_1, nodeNickname, nodeUser, "participant", "none");
+        final Optional<FakeFmucNode.JoinResponse> second = node.awaitJoinResponse(NODE_ROOM, FEDERATED_ROOM_1, JOIN_RESPONSE_TIMEOUT);
+        final boolean firstSeenLeaving = sawLeaveSince(member, nodeNickname, presencesBefore);
+        node.sendGroupchat(NODE_ROOM, FEDERATED_ROOM_1, nodeNickname, nodeUser, prefix + "first-message-after-joining-again");
+        final boolean otherRemoved = member.awaitOccupant(other[0], false, DELIVERY_TIMEOUT);
+
+        Assertions.assertAll(
+                () -> Assertions.assertTrue(second.isPresent() && !second.get().isRejected(), "A join request with the marker from a node that is federated is answered as a new join: " + received()),
+                () -> Assertions.assertFalse(firstSeenLeaving, "The occupant that is announced again is kept: the member is not shown it leaving."),
+                () -> Assertions.assertTrue(member.seesOccupant(nodeNickname), "The occupant that is announced again is still in the room."),
+                () -> Assertions.assertTrue(otherRemoved, "The occupant that the node did not announce again by its first message is removed and shown as leaving."));
+    }
+
+    @Test
+    @Tag("fmuc-R16")
+    void joinRequestWithoutTheMarkerFromARoomThatIsNotFederatedIsANewJoin() throws Exception {
+        node.setDialect(FakeFmucNode.Dialect.PUBLISHED_XEP_ONLY);
+        announced.add(new String[]{nodeNickname, nodeUser});
+
+        node.sendJoin(NODE_ROOM, FEDERATED_ROOM_1, nodeNickname, nodeUser, "participant", "none");
+        final Optional<FakeFmucNode.JoinResponse> response = node.awaitJoinResponse(NODE_ROOM, FEDERATED_ROOM_1, JOIN_RESPONSE_TIMEOUT);
+
+        Assertions.assertAll(
+                () -> Assertions.assertTrue(response.isPresent() && !response.get().isRejected(), "A join request without the marker, which is what a peer following the published XEP sends, is answered: " + received()),
+                () -> Assertions.assertTrue(member.awaitOccupant(nodeNickname, true, DELIVERY_TIMEOUT), "Its occupant is admitted."));
+    }
+
+    // --- R17 to R23: presence ---------------------------------------------------------------------------------------
+
+    @Test
+    @Tag("fmuc-R18")
+    void presenceOfANodesOccupantIsShownAndUpdated() throws Exception {
+        joinAsNode();
+        final String status = prefix + "first";
+        final String[] other = announce("other-" + shortId(), "participant", "none", "<show>away</show><status>" + status + "</status>", true);
+        final boolean joinedAway = member.awaitOccupantPresence(other[0], presence -> presence.getMode() == Presence.Mode.away && status.equals(presence.getStatus()), DELIVERY_TIMEOUT);
+
+        final String changed = prefix + "second";
+        node.sendPresence(NODE_ROOM, FEDERATED_ROOM_1 + "/" + other[0], other[0], other[1], "participant", "none", "<show>dnd</show><status>" + changed + "</status>", other[1]);
+        final boolean updated = member.awaitOccupantPresence(other[0], presence -> presence.getMode() == Presence.Mode.dnd && changed.equals(presence.getStatus()), DELIVERY_TIMEOUT);
+        node.sendLeave(NODE_ROOM, FEDERATED_ROOM_1, other[0], other[1]);
+        final boolean left = member.awaitOccupant(other[0], false, DELIVERY_TIMEOUT);
+
+        Assertions.assertAll(
+                () -> Assertions.assertTrue(joinedAway, "An available presence from an author who is not in the room is a join, shown with the presence it came with. Presences seen: " + member.describePresencesOf(other[0])),
+                () -> Assertions.assertTrue(updated, "An available presence from a known author is an update, and is shown. Presences seen: " + member.describePresencesOf(other[0])),
+                () -> Assertions.assertTrue(left, "An unavailable presence from a known author is a leave."));
+    }
+
+    @Test
+    @Tag("fmuc-R17")
+    @Tag("fmuc-R19")
+    @Tag("fmuc-R21")
+    void joinUpdateAndLeaveOfALocalUserAreEachSentOnce() throws Exception {
+        joinAsNode();
+        node.forgetReceived();
+        final String status = prefix + "set-before-joining";
+
+        final Occupant second = join(XMPP1_PORT, XMPP1_DOMAIN, USER_2, PASSWORD, FEDERATED_ROOM_1, USER_2 + "-" + shortId(),
+                enter -> enter.requestNoHistory().withPresence(presence -> presence.setMode(Presence.Mode.away).setStatus(status)));
+        final Optional<Stanza> joined = awaitFrom(FEDERATED_ROOM_1, stanza -> isAvailablePresenceOf(stanza, second.nickname), WIRE_TIMEOUT);
+        Thread.sleep(QUIET.toMillis());
+        final List<Stanza> joinPresences = receivedFrom(FEDERATED_ROOM_1, stanza -> isAvailablePresenceOf(stanza, second.nickname));
+        node.forgetReceived();
+        final String changed = prefix + "changed";
+        second.room.changeAvailabilityStatus(changed, Presence.Mode.dnd);
+        final Optional<Stanza> update = awaitFrom(FEDERATED_ROOM_1, stanza -> isAvailablePresenceOf(stanza, second.nickname) && FakeFmucNode.xml(stanza).contains(changed), WIRE_TIMEOUT);
+        node.forgetReceived();
+        second.room.leave();
+        final Optional<Stanza> leave = awaitFrom(FEDERATED_ROOM_1, stanza -> isUnavailablePresenceOf(stanza, second.nickname), WIRE_TIMEOUT);
+
+        Assertions.assertTrue(joined.isPresent(), "A local user's join is sent to a federated node: " + received());
+        Assertions.assertTrue(update.isPresent(), "A local user's change of presence is sent to a federated node: " + received());
+        Assertions.assertTrue(leave.isPresent(), "A local user's leave is sent to a federated node: " + received());
+        Assertions.assertAll(
+                () -> Assertions.assertEquals(1, joinPresences.size(), "A join is sent once, as the user's own presence: " + FakeFmucNode.describe(joinPresences)),
+                () -> Assertions.assertTrue(FakeFmucNode.xml(joined.get()).contains(status), "The one presence of a join is the user's own, with the status set before joining: " + FakeFmucNode.xml(joined.get())),
+                () -> Assertions.assertFalse(FakeFmucNode.isJoinRequest(joined.get()), "Only a join request carries the 'muc' element: " + FakeFmucNode.xml(joined.get())),
+                () -> Assertions.assertEquals(NODE_ROOM_ADDRESS, joined.get().getTo().toString(), "A joined node sends to the joining room's bare address."),
+                () -> Assertions.assertEquals(second.connection.getUser().toString(), FakeFmucNode.fmucFrom(joined.get()), "The fmuc element names the user's real address."),
+                () -> Assertions.assertEquals("dnd", FakeFmucNode.xml(update.get()).replaceAll("(?s).*<show[^>]*>(.*?)</show>.*", "$1"), "The update carries the new 'show'."),
+                () -> Assertions.assertEquals("none", FakeFmucNode.attributeOf(leave.get(), "item", "role"), "A leave is an unavailable presence with role 'none'."));
+    }
+
+    @Test
+    @Tag("fmuc-R20")
+    void nicknameChangeOfALocalUserIsSentAsTwoPresences() throws Exception {
+        joinAsNode();
+        final Occupant second = join(XMPP1_PORT, XMPP1_DOMAIN, USER_2, PASSWORD, FEDERATED_ROOM_1, USER_2 + "-" + shortId(), MucEnterConfiguration.Builder::requestNoHistory);
+        Assertions.assertTrue(awaitFrom(FEDERATED_ROOM_1, stanza -> isAvailablePresenceOf(stanza, second.nickname), WIRE_TIMEOUT).isPresent(),
+                "The node was not sent the second user's join, so the test could not show anything.");
+        node.forgetReceived();
+        final String renamed = "renamed-" + shortId();
+
+        second.room.changeNickname(Resourcepart.from(renamed));
+        final Optional<Stanza> old = awaitFrom(FEDERATED_ROOM_1, stanza -> isUnavailablePresenceOf(stanza, second.nickname), WIRE_TIMEOUT);
+        final Optional<Stanza> current = awaitFrom(FEDERATED_ROOM_1, stanza -> isAvailablePresenceOf(stanza, renamed), WIRE_TIMEOUT);
+
+        Assertions.assertTrue(old.isPresent() && current.isPresent(), "A local user's change of nickname is sent as the two presences that XEP-0045 defines: " + received());
+        Assertions.assertAll(
+                () -> Assertions.assertTrue(FakeFmucNode.xml(old.get()).contains("code='303'"), "The first is unavailable, under the old nickname, with status 303: " + FakeFmucNode.xml(old.get())),
+                () -> Assertions.assertEquals(renamed, FakeFmucNode.attributeOf(old.get(), "item", "nick"), "It names the new nickname."),
+                () -> Assertions.assertEquals(second.connection.getUser().toString(), FakeFmucNode.fmucFrom(current.get()), "The second is available, under the new nickname, for the same user."));
+    }
+
+    @Test
+    @Tag("fmuc-R20")
+    void nicknameChangeOfANodesOccupantRenamesIt() throws Exception {
+        joinAsNode();
+        final String[] other = announce("before-" + shortId(), "participant", "none", "", true);
+        Assertions.assertTrue(member.awaitOccupant(other[0], true, DELIVERY_TIMEOUT), "The member did not see the node's second occupant, so the test could not show anything.");
+        final String renamed = "after-" + shortId();
+
+        node.sendRaw("<presence type='unavailable' from='" + NODE_ROOM_ADDRESS + "/" + other[0] + "' to='" + FEDERATED_ROOM_1 + "/" + other[0] + "'>"
+                + "<x xmlns='http://jabber.org/protocol/muc#user'><item affiliation='none' role='participant' nick='" + renamed + "'/><status code='303'/></x>"
+                + "<fmuc xmlns='" + FakeFmucNode.FMUC_NAMESPACE + "' from='" + other[1] + "' sync_stamp='" + FakeFmucNode.stamp(Instant.now()) + "'/></presence>");
+        node.sendPresence(NODE_ROOM, FEDERATED_ROOM_1 + "/" + renamed, renamed, other[1], "participant", "none", "", other[1]);
+        announced.add(new String[]{renamed, other[1]});
+
+        Assertions.assertAll(
+                () -> Assertions.assertTrue(member.awaitOccupant(renamed, true, DELIVERY_TIMEOUT), "The occupant is shown under its new nickname. Occupants seen: " + member.describeOccupants()),
+                () -> Assertions.assertTrue(member.awaitOccupant(other[0], false, DELIVERY_TIMEOUT), "The occupant is no longer shown under its old nickname. Occupants seen: " + member.describeOccupants()));
+    }
+
+    @Test
+    @Tag("fmuc-R22")
+    void trafficOfAJoiningNodeIsPassedOnToTheRoomThatThisRoomJoined() throws Exception {
+        final Occupant peer = join(XMPP2_PORT, XMPP2_DOMAIN, USER_4, PASSWORD, FEDERATED_ROOM_2, USER_4 + "-" + shortId(), MucEnterConfiguration.Builder::requestNoHistory);
+        awaitFederation(member, peer);
+        joinAsNode();
+        node.forgetReceived();
+
+        final boolean peerSeesNodeOccupant = peer.awaitOccupant(nodeNickname, true, DELIVERY_TIMEOUT);
+        final String body = prefix + "from-the-node";
+        node.sendGroupchat(NODE_ROOM, FEDERATED_ROOM_1, nodeNickname, nodeUser, body);
+        final Optional<Message> seenByPeer = peer.awaitBody(body, DELIVERY_TIMEOUT);
+        final String fromPeer = prefix + "from-muc4";
+        peer.room.sendMessage(fromPeer);
+        final Optional<Stanza> passedToNode = awaitFrom(FEDERATED_ROOM_1, stanza -> isGroupchatWithBody(stanza, fromPeer), WIRE_TIMEOUT);
+        Thread.sleep(QUIET.toMillis());
+
+        Assertions.assertAll(
+                () -> Assertions.assertTrue(peerSeesNodeOccupant, "A presence accepted from one node is sent to every other federated node: a user in muc4 sees the node's occupant."),
+                () -> Assertions.assertTrue(seenByPeer.isPresent(), "A message accepted from one node is sent to every other federated node: a user in muc4 sees the node's message."),
+                () -> Assertions.assertEquals(nodeNickname, seenByPeer.map(BaseFmucWireIT::nicknameOf).orElse(null), "Its author is unchanged."),
+                () -> Assertions.assertTrue(passedToNode.isPresent(), "A message from the joined room is passed on to the joining node: " + received()),
+                () -> Assertions.assertEquals(peer.nickname, passedToNode.map(BaseFmucWireIT::nicknameOf).orElse(null), "It is sent from its author's occupant address in muc2."),
+                () -> Assertions.assertEquals(peer.connection.getUser().toString(), passedToNode.map(FakeFmucNode::fmucFrom).orElse(null), "Its author is unchanged."),
+                () -> Assertions.assertTrue(receivedFrom(FEDERATED_ROOM_1, stanza -> isGroupchatWithBody(stanza, body)).isEmpty(), "A message is never sent back to the node it came from: " + received()));
+    }
+
+    @Test
+    @Tag("fmuc-R23")
+    void nothingIsSentStraightToTheRealAddressOfANodesOccupant() throws Exception {
+        joinAsNode();
+        final Occupant admin = join(XMPP1_PORT, XMPP1_DOMAIN, ADMIN, ADMIN_PASSWORD, FEDERATED_ROOM_1, ADMIN + "-" + shortId(), MucEnterConfiguration.Builder::requestNoHistory);
+
+        member.room.sendMessage(prefix + "to-everyone");
+        member.connection.sendStanza(member.connection.getStanzaFactory().buildMessageStanza().to(member.occupantAddress(nodeNickname))
+                .ofType(Message.Type.chat).setBody(prefix + "private").build());
+        try {
+            admin.room.kickParticipant(Resourcepart.from(nodeNickname), "testing");
+        } catch (Exception e) {
+            logger.info("Observed: the kick of the node's occupant was refused: {}", e.toString());
+        }
+        Thread.sleep(QUIET.toMillis());
+
+        final List<Stanza> toRealAddress = node.received().stream().filter(stanza -> stanza.getTo() != null && stanza.getTo().toString().startsWith("wire-user-")).toList();
+        Assertions.assertTrue(toRealAddress.isEmpty(), "Openfire never sends a stanza from a room to the real address of an occupant known through a node, but the node "
+                + "received, addressed to its user: " + FakeFmucNode.describe(toRealAddress));
+    }
+
+    // --- R24, R80: nickname collisions ---------------------------------------------------------------------------------
+
+    @Test
+    @Tag("fmuc-R24")
+    void occupantWhoseNicknameIsTakenIsReturnedWithAConflict() throws Exception {
+        joinAsNode();
+        node.forgetReceived();
+        final String impostor = "impostor-" + shortId() + "@" + node.domain() + "/fake";
+
+        node.sendPresence(NODE_ROOM, FEDERATED_ROOM_1 + "/" + member.nickname, member.nickname, impostor, "participant", "none", "", impostor);
+        final Optional<Stanza> returned = awaitFrom(FEDERATED_ROOM_1, stanza -> stanza instanceof Presence presence && presence.getType() == Presence.Type.error, WIRE_TIMEOUT);
+
+        Assertions.assertTrue(returned.isPresent(), "A presence that announces an occupant whose nickname is held by a different user is returned to the announcing node: " + received());
+        Assertions.assertAll(
+                () -> Assertions.assertEquals(StanzaError.Condition.conflict, returned.get().getError().getCondition(), "It is returned as a presence error with 'conflict'."),
+                () -> Assertions.assertEquals(NODE_ROOM_ADDRESS, returned.get().getTo().toString(), "It goes to the announcing room's bare address."),
+                () -> Assertions.assertEquals(member.nickname, nicknameOf(returned.get()), "It comes from the refused nickname in the room."),
+                () -> Assertions.assertEquals(impostor, FakeFmucNode.fmucFrom(returned.get()), "It keeps its fmuc element."),
+                () -> Assertions.assertTrue(member.room.isJoined(), "The user who holds the nickname stays in the room."),
+                () -> Assertions.assertTrue(member.errors.isEmpty(), "The user who holds the nickname is sent no error: " + member.describeErrors()));
+    }
+
+    @Test
+    @Tag("fmuc-R80")
+    void joinRequestWhoseOccupantCollidesIsAnsweredAndThenReturned() throws Exception {
+        final String impostor = "impostor-" + shortId() + "@" + node.domain() + "/fake";
+
+        node.sendJoin(NODE_ROOM, FEDERATED_ROOM_1, member.nickname, impostor, "participant", "none");
+        final Optional<FakeFmucNode.JoinResponse> response = node.awaitJoinResponse(NODE_ROOM, FEDERATED_ROOM_1, JOIN_RESPONSE_TIMEOUT);
+        final Optional<Stanza> collision = awaitFrom(FEDERATED_ROOM_1, stanza -> stanza instanceof Presence presence && presence.getType() == Presence.Type.error, WIRE_TIMEOUT);
+
+        Assertions.assertTrue(response.isPresent() && !response.get().isRejected(), "The joined node still answers a join whose occupant collides: " + received());
+        Assertions.assertTrue(collision.isPresent(), "The collision is returned for the occupant of the request: " + received());
+        final List<Stanza> all = node.receivedFrom(FEDERATED_ROOM_1, NODE_ROOM);
+        Assertions.assertAll(
+                () -> Assertions.assertEquals(StanzaError.Condition.conflict, collision.get().getError().getCondition(), "The collision carries 'conflict'."),
+                () -> Assertions.assertTrue(all.indexOf(collision.get()) > all.indexOf(response.get().subject()), "The collision is returned after the answer's subject: " + FakeFmucNode.describe(all)),
+                () -> Assertions.assertTrue(member.room.isJoined(), "The user who holds the nickname stays in the room."));
+    }
+
+    // --- R26 to R31: messages ---------------------------------------------------------------------------------------
+
+    @Test
+    @Tag("fmuc-R26")
+    @Tag("fmuc-R28")
+    void messageOfALocalUserIsSentToTheBareAddressWithItsAuthorTimeAndIdentity() throws Exception {
+        joinAsNode();
+        final String body = prefix + "from-muc2";
+        final Instant before = Instant.now().minusSeconds(2);
+
+        member.room.sendMessage(body);
+        final Optional<Stanza> sent = awaitFrom(FEDERATED_ROOM_1, stanza -> isGroupchatWithBody(stanza, body), WIRE_TIMEOUT);
+        Thread.sleep(QUIET.toMillis());
+
+        Assertions.assertTrue(sent.isPresent(), "A message of a local occupant is sent to a federated node: " + received());
+        final String stamp = FakeFmucNode.fmucAttribute(sent.get(), "sync_stamp");
+        Assertions.assertAll(
+                () -> Assertions.assertEquals(NODE_ROOM_ADDRESS, sent.get().getTo().toString(), "A message goes to the peer room's bare address."),
+                () -> Assertions.assertEquals(member.nickname, nicknameOf(sent.get()), "A message comes from its author's occupant address."),
+                () -> Assertions.assertEquals(member.connection.getUser().toString(), FakeFmucNode.fmucFrom(sent.get()), "The fmuc element names the author's real address."),
+                () -> Assertions.assertNotNull(stamp, "A message carries sync_stamp: " + FakeFmucNode.xml(sent.get())),
+                () -> Assertions.assertTrue(!parseStamp(stamp).isBefore(before) && !parseStamp(stamp).isAfter(Instant.now().plusSeconds(2)), "sync_stamp is the time the room accepted the message: " + stamp),
+                () -> Assertions.assertTrue(isUuid(FakeFmucNode.fmucAttribute(sent.get(), "origin_id")), "A message carries its identity, a UUID, as origin_id: " + FakeFmucNode.xml(sent.get())),
+                () -> Assertions.assertEquals(1, receivedFrom(FEDERATED_ROOM_1, stanza -> isGroupchatWithBody(stanza, body)).size(), "A message is sent once."));
+    }
+
+    @Test
+    @Tag("fmuc-R27")
+    @Tag("fmuc-R28")
+    void messageOfANodesOccupantIsDeliveredOnceInBothAddressForms() throws Exception {
+        joinAsNode();
+        final String toOccupantAddress = prefix + "sent-to-the-occupant-address";
+        final String toBareAddress = prefix + "sent-to-the-bare-address";
+        final String twice = prefix + "sent-twice";
+        final String originId = UUID.randomUUID().toString();
+
+        node.sendGroupchat(NODE_ROOM, FEDERATED_ROOM_1, nodeNickname, nodeUser, toOccupantAddress);
+        node.sendMessagesToBareAddress(true);
+        node.sendGroupchat(NODE_ROOM, FEDERATED_ROOM_1, nodeNickname, nodeUser, toBareAddress);
+        node.sendGroupchat(NODE_ROOM, FEDERATED_ROOM_1, nodeNickname, nodeUser, "id-" + originId, twice, originId);
+        node.sendGroupchat(NODE_ROOM, FEDERATED_ROOM_1, nodeNickname, nodeUser, "id-" + originId, twice, originId);
+        final Optional<Message> first = member.awaitBody(toOccupantAddress, DELIVERY_TIMEOUT);
+        final Optional<Message> second = member.awaitBody(toBareAddress, DELIVERY_TIMEOUT);
+        final Optional<Message> third = member.awaitBody(twice, DELIVERY_TIMEOUT);
+        Thread.sleep(QUIET.toMillis());
+
+        Assertions.assertAll(
+                () -> Assertions.assertTrue(first.isPresent(), "A message addressed to an occupant address, as older servers send it, is accepted."),
+                () -> Assertions.assertTrue(second.isPresent(), "A message addressed to the room's bare address, as the profile has it, is accepted."),
+                () -> Assertions.assertEquals(nodeNickname, second.map(BaseFmucWireIT::nicknameOf).orElse(null), "A message is delivered as coming from the author's occupant address in the local room."),
+                () -> Assertions.assertFalse(second.map(message -> message.toXML().toString().contains(FakeFmucNode.FMUC_NAMESPACE)).orElse(true), "A message is delivered to local occupants without the fmuc element."),
+                () -> Assertions.assertTrue(third.isPresent(), "The message that is sent twice is delivered."),
+                () -> Assertions.assertEquals(1, timesReceived(member, twice), "A message that arrives twice with the same identity is delivered once."));
+    }
+
+    @Test
+    @Tag("fmuc-R30")
+    void privateMessageOfANodesOccupantIsDeliveredFromItsOccupantAddress() throws Exception {
+        joinAsNode();
+        final String body = prefix + "private-from-the-node";
+        final List<Message> privates = new ArrayList<>();
+        member.connection.addSyncStanzaListener(stanza -> privates.add((Message) stanza),
+                stanza -> stanza instanceof Message message && message.getType() == Message.Type.chat && body.equals(message.getBody()));
+
+        node.sendPrivate(NODE_ROOM, FEDERATED_ROOM_1, nodeNickname, nodeUser, member.nickname, body);
+        final boolean delivered = await(() -> !privates.isEmpty(), DELIVERY_TIMEOUT);
+
+        Assertions.assertTrue(delivered, "A private message for a local occupant is delivered to them.");
+        Assertions.assertAll(
+                () -> Assertions.assertEquals(FEDERATED_ROOM_1 + "/" + nodeNickname, privates.get(0).getFrom().toString(), "It is delivered from the sender's occupant address in the local room."),
+                () -> Assertions.assertFalse(privates.get(0).toXML().toString().contains(FakeFmucNode.FMUC_NAMESPACE), "It is delivered without the fmuc element."));
+    }
+
+    @Test
+    @Tag("fmuc-R30")
+    void privateMessageToANodesOccupantIsSentThroughItsRoom() throws Exception {
+        joinAsNode();
+        node.forgetReceived();
+        final String body = prefix + "private-to-the-node";
+
+        member.connection.sendStanza(member.connection.getStanzaFactory().buildMessageStanza().to(member.occupantAddress(nodeNickname))
+                .ofType(Message.Type.chat).setBody(body).build());
+        final Optional<Stanza> sent = node.await(stanza -> stanza instanceof Message && FakeFmucNode.hasBody(stanza, body), WIRE_TIMEOUT);
+
+        Assertions.assertTrue(sent.isPresent(), "A private message to a remote occupant is sent to the node it is known through: " + received());
+        Assertions.assertAll(
+                () -> Assertions.assertEquals(NODE_ROOM_ADDRESS + "/" + nodeNickname, sent.get().getTo().toString(), "It goes to the occupant's nickname in the node's room, not to the occupant's real address."),
+                () -> Assertions.assertEquals(FEDERATED_ROOM_1 + "/" + member.nickname, sent.get().getFrom().toString(), "It comes from the sender's occupant address."),
+                () -> Assertions.assertEquals(member.connection.getUser().toString(), FakeFmucNode.fmucFrom(sent.get()), "Its fmuc element names the sender's real address."));
+    }
+
+    @Test
+    @Tag("fmuc-R31")
+    void privateMessageForANicknameThatIsNotInTheRoomIsReturned() throws Exception {
+        joinAsNode();
+        node.forgetReceived();
+
+        final String id = node.sendPrivate(NODE_ROOM, FEDERATED_ROOM_1, nodeNickname, nodeUser, "nobody-" + shortId(), prefix + "private-to-nobody");
+        final Optional<Stanza> returned = node.await(stanza -> stanza instanceof Message message && message.getType() == Message.Type.error && id.equals(stanza.getStanzaId()), WIRE_TIMEOUT);
+
+        Assertions.assertTrue(returned.isPresent(), "A private message for a nickname that is not in the room is returned to the sending node: " + received());
+        Assertions.assertAll(
+                () -> Assertions.assertEquals(StanzaError.Condition.item_not_found, returned.get().getError().getCondition(), "It is returned with 'item-not-found'."),
+                () -> Assertions.assertEquals(nodeUser, FakeFmucNode.fmucFrom(returned.get()), "It keeps its fmuc element."));
+    }
+
+    // --- R38, R41: standing ---------------------------------------------------------------------------------------------
+
+    @Test
+    @Tag("fmuc-R38")
+    void realAddressOfANodesOccupantIsShownOnlyWhenTheNodeIncludedIt() throws Exception {
+        final Occupant admin = join(XMPP1_PORT, XMPP1_DOMAIN, ADMIN, ADMIN_PASSWORD, FEDERATED_ROOM_1, ADMIN + "-" + shortId(), MucEnterConfiguration.Builder::requestNoHistory);
+        joinAsNode();
+
+        final String[] withheld = announce("withheld-" + shortId(), "moderator", "admin", "", false);
+        final String[] shown = announce("shown-" + shortId(), "participant", "none", "", true);
+        Assertions.assertTrue(admin.awaitOccupant(withheld[0], true, DELIVERY_TIMEOUT) && admin.awaitOccupant(shown[0], true, DELIVERY_TIMEOUT),
+                "The moderator of muc2 did not see the node's occupants, so the test could not show anything.");
+        final org.jivesoftware.smackx.muc.Occupant withheldSeen = admin.room.getOccupant(admin.occupantAddress(withheld[0]));
+        final org.jivesoftware.smackx.muc.Occupant shownSeen = admin.room.getOccupant(admin.occupantAddress(shown[0]));
+
+        Assertions.assertAll(
+                () -> Assertions.assertEquals("moderator", String.valueOf(withheldSeen.getRole()), "A remote occupant is shown with the role its node announced."),
+                () -> Assertions.assertEquals("admin", String.valueOf(withheldSeen.getAffiliation()), "A remote occupant is shown with the affiliation its node announced."),
+                () -> Assertions.assertNull(withheldSeen.getJid(), "A room that withheld its occupant's address does not have it revealed here, even to a moderator."),
+                () -> Assertions.assertEquals(shown[1], String.valueOf(shownSeen.getJid()), "The real address is shown, to those who may see addresses, when the announcing node included it."));
+    }
+
+    @Test
+    @Tag("fmuc-R41")
+    void kickOfALocalOccupantAnnouncedByANodeIsNotCarriedOut() throws Exception {
+        joinAsNode();
+
+        node.sendRaw("<presence type='unavailable' from='" + NODE_ROOM_ADDRESS + "/" + member.nickname + "' to='" + FEDERATED_ROOM_1 + "/" + member.nickname + "'>"
+                + "<x xmlns='http://jabber.org/protocol/muc#user'><item affiliation='none' role='none'><actor nick='" + nodeNickname + "'/></item><status code='307'/></x>"
+                + "<fmuc xmlns='" + FakeFmucNode.FMUC_NAMESPACE + "' from='" + member.connection.getUser() + "' sync_stamp='" + FakeFmucNode.stamp(Instant.now()) + "'/></presence>");
+        Thread.sleep(QUIET.toMillis());
+        final String body = prefix + "still-here";
+        member.room.sendMessage(body);
+
+        Assertions.assertAll(
+                () -> Assertions.assertTrue(member.room.isJoined(), "A local occupant is not removed because another node says so."),
+                () -> Assertions.assertTrue(member.awaitBody(body, DELIVERY_TIMEOUT).isPresent(), "The local occupant can still take part in the room."));
+    }
+
+    // --- R42 to R49: validation -------------------------------------------------------------------------------------
+
+    @Test
+    @Tag("fmuc-R43")
+    @Tag("fmuc-R45")
+    @Tag("fmuc-R46")
+    void whatANodeMayNotSendIsDroppedAndTheRoomGoesOnWorking() throws Exception {
+        joinAsNode();
+        node.sendMessagesToBareAddress(true);
+        node.forgetReceived();
+        final String forgedHistory = prefix + "history-under-the-members-nickname";
+        final String memberAddress = member.connection.getUser().toString();
+
+        // Malformed: two fmuc elements; no author; an author that is not an address.
+        node.sendRaw("<message type='groupchat' id='x1' from='" + NODE_ROOM_ADDRESS + "/" + nodeNickname + "' to='" + FEDERATED_ROOM_1 + "'><body>" + prefix + "malformed</body>"
+                + "<fmuc xmlns='" + FakeFmucNode.FMUC_NAMESPACE + "' from='" + nodeUser + "'/><fmuc xmlns='" + FakeFmucNode.FMUC_NAMESPACE + "' from='" + nodeUser + "'/></message>");
+        node.sendRaw("<message type='groupchat' id='x2' from='" + NODE_ROOM_ADDRESS + "/" + nodeNickname + "' to='" + FEDERATED_ROOM_1 + "'><body>" + prefix + "malformed</body>"
+                + "<fmuc xmlns='" + FakeFmucNode.FMUC_NAMESPACE + "'/></message>");
+        node.sendRaw("<presence from='" + NODE_ROOM_ADDRESS + "/odd' to='" + FEDERATED_ROOM_1 + "/odd'><fmuc xmlns='" + FakeFmucNode.FMUC_NAMESPACE + "' from='not an address@'/></presence>");
+        // An occupant whose full address is already in the room (R45).
+        node.sendPresence(NODE_ROOM, FEDERATED_ROOM_1 + "/copy-" + shortId(), "copy-" + shortId(), memberAddress, "moderator", "owner", "", memberAddress);
+        // History that speaks for a local occupant (R46).
+        node.sendDelayed(NODE_ROOM, FEDERATED_ROOM_1, member.nickname, "someone@" + node.domain() + "/fake", "h1", forgedHistory, UUID.randomUUID().toString(), Instant.now().minusSeconds(60));
+        final String body = prefix + "well-formed";
+        node.sendGroupchat(NODE_ROOM, FEDERATED_ROOM_1, nodeNickname, nodeUser, body);
+        final boolean wellFormedDelivered = member.awaitBody(body, DELIVERY_TIMEOUT).isPresent();
+        Thread.sleep(QUIET.toMillis());
+
+        Assertions.assertAll(
+                () -> Assertions.assertTrue(wellFormedDelivered, "After malformed and forbidden stanzas the node's well-formed message is still delivered."),
+                () -> Assertions.assertEquals(0, timesReceived(member, prefix + "malformed"), "A malformed stanza is dropped."),
+                () -> Assertions.assertFalse(member.seesOccupant("copy-" + shortId()), "An announced occupant whose full address is already in the room is dropped."),
+                () -> Assertions.assertTrue(receivedFrom(FEDERATED_ROOM_1, stanza -> stanza instanceof Presence presence && presence.getType() == Presence.Type.error).isEmpty(), "Nothing is returned for it: " + received()),
+                () -> Assertions.assertEquals(0, timesReceived(member, forgedHistory), "A delayed message under the nickname of a local occupant is refused."),
+                () -> Assertions.assertTrue(member.room.isJoined(), "The local occupant stays in the room."));
+    }
+
+    @Test
+    @Tag("fmuc-R44")
+    void nodeCannotSpeakForAnOccupantThatIsNotItsOwn() throws Exception {
+        joinAsNode();
+        final Occupant second = join(XMPP1_PORT, XMPP1_DOMAIN, USER_2, PASSWORD, FEDERATED_ROOM_1, USER_2 + "-" + shortId(), MucEnterConfiguration.Builder::requestNoHistory);
+        final String forged = prefix + "forged-as-the-member";
+        final String status = prefix + "forged-status";
+
+        node.sendGroupchat(NODE_ROOM, FEDERATED_ROOM_1, member.nickname, member.connection.getUser().toString(), forged);
+        node.sendPresence(NODE_ROOM, FEDERATED_ROOM_1 + "/" + member.nickname, member.nickname, member.connection.getUser().toString(), "moderator", "owner", "<status>" + status + "</status>", null);
+        node.sendLeave(NODE_ROOM, FEDERATED_ROOM_1, member.nickname, member.connection.getUser().toString());
+        Thread.sleep(QUIET.toMillis());
+
+        Assertions.assertAll(
+                () -> Assertions.assertEquals(0, timesReceived(second, forged), "A node cannot post a message under the name of a local user."),
+                () -> Assertions.assertTrue(second.seesOccupant(member.nickname), "A node cannot make a local user leave."),
+                () -> Assertions.assertFalse(second.awaitOccupantPresence(member.nickname, presence -> status.equals(presence.getStatus()), Duration.ZERO), "A node cannot change the presence of a local user."));
+    }
+
+    @Test
+    @Tag("fmuc-R49")
+    @Tag("fmuc-R32")
+    void subjectChangeDatedInTheFutureIsRefused() throws Exception {
+        joinAsNode();
+        final String[] moderator = announce("moderator-" + shortId(), "moderator", "admin", "", true);
+        Assertions.assertTrue(member.awaitOccupant(moderator[0], true, DELIVERY_TIMEOUT), "The member did not see the node's moderator, so the test could not show anything.");
+        final String future = prefix + "dated-an-hour-ahead";
+        final String now = prefix + "dated-now";
+
+        node.sendSubject(NODE_ROOM, FEDERATED_ROOM_1, moderator[0], moderator[1], future, Instant.now().plusSeconds(3600));
+        final boolean futureShown = member.awaitSubject(future, QUIET);
+        node.sendSubject(NODE_ROOM, FEDERATED_ROOM_1, moderator[0], moderator[1], now, Instant.now());
+        final boolean nowShown = member.awaitSubject(now, DELIVERY_TIMEOUT);
+
+        Assertions.assertAll(
+                () -> Assertions.assertFalse(futureShown, "A live subject change whose time is more than one minute ahead of the local clock is refused."),
+                () -> Assertions.assertTrue(nowShown, "A subject change by an occupant whom its node announced as a moderator is applied. Subjects seen: " + member.describeSubjects()));
+    }
+
+    // --- R48, R50 to R53: ending --------------------------------------------------------------------------------------
+
+    @Test
+    @Tag("fmuc-R50")
+    void joinedNodeSendsAnEndNoticeWhenTheLastOccupantOfTheJoiningNodeLeaves() throws Exception {
+        joinAsNode();
+        node.forgetReceived();
+
+        node.sendLeave(NODE_ROOM, FEDERATED_ROOM_1, nodeNickname, nodeUser);
+        announced.clear();
+        final Optional<Stanza> notice = awaitFrom(FEDERATED_ROOM_1, FakeFmucNode::isEndNotice, WIRE_TIMEOUT);
+
+        Assertions.assertTrue(notice.isPresent(), "When the last occupant known through a joining node leaves, the joined node sends an end notice: " + received());
+        Assertions.assertAll(
+                () -> Assertions.assertEquals(FEDERATED_ROOM_1, notice.get().getFrom().toString(), "An end notice comes from the room's bare address."),
+                () -> Assertions.assertEquals(NODE_ROOM_ADDRESS, notice.get().getTo().toString(), "An end notice goes to the joining room's bare address."),
+                () -> Assertions.assertTrue(FakeFmucNode.hasFmucElement(notice.get(), "left"), "The end notice of a joined node carries 'left', which the published XEP defines."),
+                () -> Assertions.assertTrue(FakeFmucNode.hasFmucElement(notice.get(), "stop"), "Every end notice carries 'stop'."));
+    }
+
+    @Test
+    @Tag("fmuc-R52")
+    @Tag("fmuc-R53")
+    @Tag("fmuc-R48")
+    void endNoticeFromAJoiningNodeRemovesItsOccupantsAndIsNotAnswered() throws Exception {
+        joinAsNode();
+        node.forgetReceived();
+
+        node.sendEndNotice(NODE_ROOM, FEDERATED_ROOM_1, false);
+        announced.clear();
+        final boolean removed = member.awaitOccupant(nodeNickname, false, DELIVERY_TIMEOUT);
+        Thread.sleep(QUIET.toMillis());
+        final List<Stanza> inReply = node.receivedFrom(FEDERATED_ROOM_1, NODE_ROOM);
+        node.sendGroupchat(NODE_ROOM, FEDERATED_ROOM_1, nodeNickname, nodeUser, prefix + "after-the-end");
+        final Optional<Stanza> notice = awaitFrom(FEDERATED_ROOM_1, FakeFmucNode::isEndNotice, WIRE_TIMEOUT);
+
+        Assertions.assertAll(
+                () -> Assertions.assertTrue(removed, "A joined node removes the occupants it knows through the sender of an end notice."),
+                () -> Assertions.assertTrue(inReply.isEmpty(), "No stanza is sent in reply to an end notice: " + FakeFmucNode.describe(inReply)),
+                () -> Assertions.assertTrue(notice.isPresent(), "A stanza from a permitted room that is no longer federated is answered with an end notice, so that the room joins again: " + received()),
+                () -> Assertions.assertEquals(0, timesReceived(member, prefix + "after-the-end"), "The stanza itself is not processed."));
+    }
+
+    // --- R54 to R61: the link ---------------------------------------------------------------------------------------
+
+    @Test
+    @Tag("fmuc-R54")
+    void probeFollowsWhatWasSent() throws Exception {
+        joinAsNode();
+        node.forgetReceived();
+
+        member.room.sendMessage(prefix + "followed-by-a-probe");
+        final Optional<Stanza> probe = awaitFrom(FEDERATED_ROOM_1, FakeFmucNode::isPing, CONFIRM_DELAY.plus(WIRE_TIMEOUT));
+
+        Assertions.assertTrue(probe.isPresent(), "A probe is sent once the confirmation delay has passed since a stanza was sent: " + received());
+        Assertions.assertAll(
+                () -> Assertions.assertEquals(FEDERATED_ROOM_1, probe.get().getFrom().toString(), "A probe comes from the room's bare address."),
+                () -> Assertions.assertEquals(NODE_ROOM_ADDRESS, probe.get().getTo().toString(), "A probe goes to the peer room's bare address."),
+                () -> Assertions.assertFalse(FakeFmucNode.xml(probe.get()).contains(FakeFmucNode.FMUC_NAMESPACE), "A probe carries no fmuc element."));
+    }
+
+    @Test
+    @Tag("fmuc-R58")
+    void idleLinkIsProbed() throws Exception {
+        joinAsNode();
+        // Whatever the join caused to be sent is confirmed first.
+        Thread.sleep(CONFIRM_DELAY.plusSeconds(4).toMillis());
+        node.forgetReceived();
+
+        final Optional<Stanza> probe = awaitFrom(FEDERATED_ROOM_1, FakeFmucNode::isPing, PROBE_INTERVAL_SETTING.plusSeconds(10));
+
+        Assertions.assertTrue(probe.isPresent(), "When nothing has been received from the peer for the probe interval (" + PROBE_INTERVAL_SETTING.toSeconds()
+                + " seconds in this environment), the node sends a probe: " + received());
+    }
+
+    @Test
+    @Tag("fmuc-R55")
+    @Tag("fmuc-R56")
+    @Tag("fmuc-R57")
+    @Tag("fmuc-R48")
+    void unansweredProbeInterruptsTheFederationWithoutVisibleChange() throws Exception {
+        joinAsNode();
+        final int presencesBefore = member.presences.size();
+        node.answerPings(FakeFmucNode.PingAnswer.NONE);
+        member.room.sendMessage(prefix + "before-the-failure");
+        Assertions.assertTrue(awaitFrom(FEDERATED_ROOM_1, FakeFmucNode::isPing, CONFIRM_DELAY.plus(WIRE_TIMEOUT)).isPresent(), "No probe followed the message, so the test could not show anything: " + received());
+
+        Thread.sleep(PROBE_TIMEOUT.plusSeconds(4).toMillis());
+        node.forgetReceived();
+        final String during = prefix + "said-while-interrupted";
+        member.room.sendMessage(during);
+        Assertions.assertTrue(member.awaitBody(during, DELIVERY_TIMEOUT).isPresent(), "The member did not see their own message, so the test could not show anything.");
+        Thread.sleep(QUIET.toMillis());
+        final List<Stanza> sentWhileInterrupted = node.receivedFrom(FEDERATED_ROOM_1, NODE_ROOM);
+        final boolean stillListed = member.seesOccupant(nodeNickname);
+        final boolean sawLeave = sawLeaveSince(member, nodeNickname, presencesBefore);
+        node.sendGroupchat(NODE_ROOM, FEDERATED_ROOM_1, nodeNickname, nodeUser, prefix + "from-the-interrupted-node");
+        final Optional<Stanza> notice = awaitFrom(FEDERATED_ROOM_1, FakeFmucNode::isEndNotice, WIRE_TIMEOUT);
+
+        Assertions.assertAll(
+                () -> Assertions.assertTrue(sentWhileInterrupted.isEmpty(), "After a probe went unanswered for the probe timeout, the node sends the peer nothing more: " + FakeFmucNode.describe(sentWhileInterrupted)),
+                () -> Assertions.assertTrue(stillListed && !sawLeave, "The occupants known through the peer stay in the room: the member sees no change."),
+                () -> Assertions.assertTrue(member.errors.isEmpty(), "Occupants receive no error while a federation is interrupted: " + member.describeErrors()),
+                () -> Assertions.assertTrue(notice.isPresent(), "A joined node answers what an interrupted node sends with an end notice, so that it joins again: " + received()),
+                () -> Assertions.assertEquals(0, timesReceived(member, prefix + "from-the-interrupted-node"), "The stanza of the interrupted node is not processed."));
+    }
+
+    @Test
+    @Tag("fmuc-R15")
+    @Tag("fmuc-R35")
+    @Tag("fmuc-R36")
+    @Tag("fmuc-needs-R56")
+    void interruptedNodeThatJoinsAgainIsSentWhatItAsksForAndSeenWithoutChange() throws Exception {
+        joinAsNode();
+        final int presencesBefore = member.presences.size();
+        node.answerPings(FakeFmucNode.PingAnswer.NONE);
+        member.room.sendMessage(prefix + "before-the-failure");
+        Assertions.assertTrue(awaitFrom(FEDERATED_ROOM_1, FakeFmucNode::isPing, CONFIRM_DELAY.plus(WIRE_TIMEOUT)).isPresent(), "No probe followed the message, so the test could not show anything: " + received());
+        Thread.sleep(PROBE_TIMEOUT.plusSeconds(4).toMillis());
+        final Instant interrupted = Instant.now();
+        final String during = prefix + "said-while-interrupted";
+        member.room.sendMessage(during);
+        Assertions.assertTrue(member.awaitBody(during, DELIVERY_TIMEOUT).isPresent(), "The member did not see their own message, so the test could not show anything.");
+        node.answerPings(FakeFmucNode.PingAnswer.RESULT);
+        node.forgetReceived();
+
+        // The node joins again, asking for the history since the failure, and sends what the room missed.
+        node.sendRaw("<presence from='" + NODE_ROOM_ADDRESS + "/" + nodeNickname + "' to='" + FEDERATED_ROOM_1 + "/" + nodeNickname + "'>"
+                + "<x xmlns='http://jabber.org/protocol/muc'><history since='" + FakeFmucNode.stamp(interrupted.minusSeconds(1)) + "'/></x>"
+                + "<x xmlns='http://jabber.org/protocol/muc#user'><item affiliation='none' role='participant'/></x>"
+                + "<fmuc xmlns='" + FakeFmucNode.FMUC_NAMESPACE + "' from='" + nodeUser + "' initial='true' sync_stamp='" + FakeFmucNode.stamp(Instant.now()) + "'/></presence>");
+        final Optional<FakeFmucNode.JoinResponse> response = node.awaitJoinResponse(NODE_ROOM, FEDERATED_ROOM_1, JOIN_RESPONSE_TIMEOUT);
+        final String missed = prefix + "said-on-the-node-while-interrupted";
+        node.sendMessagesToBareAddress(true);
+        node.sendDelayed(NODE_ROOM, FEDERATED_ROOM_1, nodeNickname, nodeUser, "missed-1", missed, UUID.randomUUID().toString(), interrupted.plusSeconds(1));
+        final Optional<Message> delivered = member.awaitBody(missed, DELIVERY_TIMEOUT);
+
+        Assertions.assertTrue(response.isPresent() && !response.get().isRejected(), "A join request with the marker from an interrupted node is answered: " + received());
+        Assertions.assertAll(
+                () -> Assertions.assertEquals(List.of(during), response.get().history().stream().map(FakeFmucNode::bodyOf).toList(), "The answer carries the history since the time asked for, and no more."),
+                () -> Assertions.assertFalse(sawLeaveSince(member, nodeNickname, presencesBefore), "The node's occupant, announced again, was never shown leaving."),
+                () -> Assertions.assertTrue(delivered.isPresent(), "A message that the node sends again with a delay is delivered to the occupants present."),
+                () -> Assertions.assertNotNull(delivered.map(message -> message.getExtensionElement("delay", "urn:xmpp:delay")).orElse(null), "It is delivered as a delayed message."));
+    }
+
+    @Test
+    @Tag("fmuc-R59")
+    @Tag("fmuc-R61")
+    void occupantsOfANodeThatStaysAwayAreRemovedWithStatus333WhenTheLinkTimeoutHasPassed() throws Exception {
+        undo.add(() -> CONSOLE_1.setSystemProperty(LINK_TIMEOUT_PROPERTY, DEFAULT_LINK_TIMEOUT_SECONDS));
+        CONSOLE_1.setSystemProperty(LINK_TIMEOUT_PROPERTY, "15");
+        joinAsNode();
+        node.answerPings(FakeFmucNode.PingAnswer.NONE);
+        member.room.sendMessage(prefix + "before-the-failure");
+        Assertions.assertTrue(awaitFrom(FEDERATED_ROOM_1, FakeFmucNode::isPing, CONFIRM_DELAY.plus(WIRE_TIMEOUT)).isPresent(), "No probe followed the message, so the test could not show anything: " + received());
+        node.forgetReceived();
+
+        final boolean removed = member.awaitOccupant(nodeNickname, false, PROBE_TIMEOUT.plusSeconds(15).plus(WIRE_TIMEOUT));
+        announced.clear();
+
+        Assertions.assertAll(
+                () -> Assertions.assertTrue(removed, "When the link timeout (lowered to 15 seconds) has passed since the failure without a join, the occupants known through the peer are removed."),
+                () -> Assertions.assertTrue(sawLeaveWithStatus(member, nodeNickname, 333), "They are shown as leaving with status code 333. Presences seen: " + member.describePresencesOf(nodeNickname)),
+                () -> Assertions.assertTrue(receivedFrom(FEDERATED_ROOM_1, FakeFmucNode::isEndNotice).isEmpty(), "No end notice is sent because of a failure: " + received()));
+    }
+
+    @Test
+    @Tag("fmuc-R60")
+    void probeFromAPermittedRoomThatIsNotFederatedIsAnsweredAndFollowedByAnEndNotice() throws Exception {
+        final String id = node.sendPing(NODE_ROOM, FEDERATED_ROOM_1);
+
+        final Optional<Stanza> answer = node.await(stanza -> stanza instanceof IQ && id.equals(stanza.getStanzaId()), WIRE_TIMEOUT);
+        final Optional<Stanza> notice = awaitFrom(FEDERATED_ROOM_1, FakeFmucNode::isEndNotice, WIRE_TIMEOUT);
+
+        Assertions.assertAll(
+                () -> Assertions.assertTrue(answer.isPresent() && ((IQ) answer.get()).getType() == IQ.Type.result, "A ping from a permitted room is answered: " + received()),
+                () -> Assertions.assertTrue(notice.isPresent(), "A room that is pinged by a permitted room with which it is not federated also sends it an end notice, so that a node whose peer restarted learns of it: " + received()));
+    }
+
+    // --- R78: a room that does not exist --------------------------------------------------------------------------------
+
+    @Test
+    @Tag("fmuc-R78")
+    void roomThatDoesNotExistAnswersAsSuch() throws Exception {
+        final String missing = "no-such-room-" + shortId() + "@conference." + XMPP1_DOMAIN;
+
+        final String pingId = node.sendPing(NODE_ROOM, missing);
+        final Optional<Stanza> pong = node.await(stanza -> stanza instanceof IQ && pingId.equals(stanza.getStanzaId()), WIRE_TIMEOUT);
+        node.sendRaw("<presence from='" + NODE_ROOM_ADDRESS + "/" + nodeNickname + "' to='" + missing + "/" + nodeNickname + "'>"
+                + "<x xmlns='http://jabber.org/protocol/muc'/><x xmlns='http://jabber.org/protocol/muc#user'><item affiliation='none' role='participant'/></x>"
+                + "<fmuc xmlns='" + FakeFmucNode.FMUC_NAMESPACE + "' from='" + nodeUser + "' initial='true'/></presence>");
+        final Optional<Stanza> refusal = node.await(from(missing, FakeFmucNode::isRejection), WIRE_TIMEOUT);
+        node.sendRaw("<message type='groupchat' id='m1' from='" + NODE_ROOM_ADDRESS + "/" + nodeNickname + "' to='" + missing + "'><body>" + prefix + "anyone</body>"
+                + "<fmuc xmlns='" + FakeFmucNode.FMUC_NAMESPACE + "' from='" + nodeUser + "'/></message>");
+        final Optional<Stanza> notice = node.await(from(missing, FakeFmucNode::isEndNotice), WIRE_TIMEOUT);
+
+        Assertions.assertAll(
+                () -> Assertions.assertTrue(pong.isPresent() && pong.get().getError() != null && pong.get().getError().getCondition() == StanzaError.Condition.item_not_found,
+                        "A ping from a bare address to a room that does not exist is answered with 'item-not-found': " + received()),
+                () -> Assertions.assertTrue(refusal.isPresent(), "A join request addressed to a room that does not exist is answered with a refusal from that room's address: " + received()),
+                () -> Assertions.assertTrue(notice.isPresent(), "Any other FMUC stanza for a room that does not exist is answered with an end notice from it: " + received()));
+    }
+
+    // --- R73 to R75: hold and repeat --------------------------------------------------------------------------------
+
+    @Test
+    @Tag("fmuc-R73")
+    @Tag("fmuc-R74")
+    @Tag("fmuc-R75")
+    @Tag("fmuc-hold-and-repeat")
+    void withHoldAndRepeatAShortFailureIsRepairedByRepeatingWhatWasHeld() throws Exception {
+        undo.add(() -> CONSOLE_1.setSystemProperty(HOLD_AND_REPEAT_PROPERTY, "false"));
+        CONSOLE_1.setSystemProperty(HOLD_AND_REPEAT_PROPERTY, "true");
+        joinAsNode();
+        final int presencesBefore = member.presences.size();
+        node.answerPings(FakeFmucNode.PingAnswer.NONE);
+        member.room.sendMessage(prefix + "before-the-failure");
+        Assertions.assertTrue(awaitFrom(FEDERATED_ROOM_1, FakeFmucNode::isPing, CONFIRM_DELAY.plus(WIRE_TIMEOUT)).isPresent(), "No probe followed the message, so the test could not show anything: " + received());
+        Thread.sleep(PROBE_TIMEOUT.plusSeconds(3).toMillis());
+        node.forgetReceived();
+        final String held = prefix + "held-while-unconfirmed";
+        member.room.sendMessage(held);
+        Thread.sleep(QUIET.toMillis());
+        final boolean sentWhileUnconfirmed = !receivedFrom(FEDERATED_ROOM_1, stanza -> isGroupchatWithBody(stanza, held)).isEmpty();
+
+        node.answerPings(FakeFmucNode.PingAnswer.RESULT);
+        final Optional<Stanza> repeated = awaitFrom(FEDERATED_ROOM_1, stanza -> isGroupchatWithBody(stanza, held), Duration.ofSeconds(30));
+
+        Assertions.assertAll(
+                () -> Assertions.assertFalse(sentWhileUnconfirmed, "While the link is Unconfirmed the node sends nothing but probes, and holds new stanzas."),
+                () -> Assertions.assertTrue(repeated.isPresent(), "When a probe is answered while the link is Unconfirmed, the held stanzas are sent: " + received()),
+                () -> Assertions.assertTrue(receivedFrom(FEDERATED_ROOM_1, FakeFmucNode::isEndNotice).isEmpty(), "The federation is not ended: " + received()),
+                () -> Assertions.assertTrue(member.seesOccupant(nodeNickname) && !sawLeaveSince(member, nodeNickname, presencesBefore), "Occupants see no change."));
+    }
+}

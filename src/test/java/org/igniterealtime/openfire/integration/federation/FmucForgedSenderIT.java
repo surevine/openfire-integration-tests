@@ -505,7 +505,8 @@ public class FmucForgedSenderIT extends BaseFmucIT {
 
         final NodeOccupant boss = new NodeOccupant("boss-" + shortId(), claimant.getUser().toString());
         nodeOccupants.add(boss);
-        node.sendJoin(NODE_ROOM, FEDERATED_ROOM_1, boss.nickname(), boss.address(), MUCRole.moderator.name(), MUCAffiliation.owner.name());
+        // A further occupant of a room that has joined already: announced without the first-join marker.
+        node.sendJoin(NODE_ROOM, FEDERATED_ROOM_1, boss.nickname(), boss.address(), MUCRole.moderator.name(), MUCAffiliation.owner.name(), "", false);
         Assertions.assertTrue(scene.observer().awaitOccupant(boss.nickname(), true, DELIVERY_TIMEOUT),
                 scene.observer().nickname + " in muc2 was not shown " + boss.nickname() + ", whom the permitted room announced with "
                 + claimant.getUser() + " as real address, so the test could not show anything.");
