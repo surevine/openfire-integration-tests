@@ -2,6 +2,13 @@ package org.igniterealtime.openfire.integration.federation;
 
 import org.jivesoftware.smack.packet.Presence;
 import org.jivesoftware.smackx.muc.MucEnterConfiguration;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Collections;
+import org.jivesoftware.smack.XMPPException;
+import org.jivesoftware.smack.packet.Stanza;
+import org.jivesoftware.smack.packet.StanzaError;
+import org.jxmpp.jid.parts.Resourcepart;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
@@ -53,6 +60,13 @@ public class FmucOccupantsIT extends BaseFmucIT {
     // Time for muc2 to have no federation after the previous test's users left: muc4 tells muc2 that it has left the
     // federation once its last occupant from muc2 has left.
     private static final Duration FEDERATION_ENDED_TIMEOUT = Duration.ofSeconds(10);
+
+    // The name of each server's conference service, as its Idle User Settings page takes it.
+    private static final String CONFERENCE_SERVICE = "conference";
+
+    // How long a user of the other server stays silent with the idle kick and idle ping set to one minute: long enough
+    // for the service to have acted twice over.
+    private static final Duration IDLE_OBSERVATION = Duration.ofSeconds(150);
 
     private static Occupant on(Federated federated, Side side) {
         return side == FIRST ? federated.first() : federated.second();
@@ -561,5 +575,137 @@ public class FmucOccupantsIT extends BaseFmucIT {
 
     private static Predicate<Presence> isAway(String status) {
         return presence -> presence.getMode() == Presence.Mode.away && status.equals(presence.getStatus());
+    }
+
+
+    // --- What a room does not do to, or for, the occupants of the other room --------------------------------------
+
+    /**
+     * An owner of muc2 cannot kick an occupant of muc4 out of muc2: the request is refused with not-allowed, the
+     * occupant stays listed in muc2 and stays in muc4, and is told nothing.
+     */
+    @Test
+    @Tag("fmuc-R40")
+    void moderatorCannotKickOccupantOfOtherServer() throws Exception {
+        // Arrange
+        final Federated federated = federate();
+        final Occupant admin = joinAdmin(FIRST);
+        final Occupant remote = federated.second();
+        Assertions.assertTrue(admin.awaitOccupant(remote.nickname, true, DELIVERY_TIMEOUT),
+                "The owner of muc2 did not see " + remote.nickname + " of muc4 among the occupants, so the test could not show anything.");
+
+        // Act
+        StanzaError error = null;
+        try {
+            admin.room.kickParticipant(Resourcepart.from(remote.nickname), "testing");
+        } catch (XMPPException.XMPPErrorException e) {
+            error = e.getStanzaError();
+        }
+        final boolean seenLeaving = federated.first().awaitOccupant(remote.nickname, false, ABSENCE_WINDOW);
+
+        // Assert
+        final StanzaError answered = error;
+        Assertions.assertAll(
+                () -> Assertions.assertNotNull(answered, "A request to kick an occupant of the other room was not refused."),
+                () -> Assertions.assertEquals(StanzaError.Condition.not_allowed, answered == null ? null : answered.getCondition(),
+                        "A request to kick a remote occupant is refused with not-allowed."),
+                () -> Assertions.assertFalse(seenLeaving, "The occupant of muc4 was shown leaving muc2 after an owner of muc2 tried to kick them."),
+                () -> Assertions.assertTrue(remote.room.isJoined(), "The occupant of muc4 is still in muc4."),
+                () -> Assertions.assertTrue(remote.errors.isEmpty(), "The occupant of muc4 was sent nothing about it: " + remote.describeErrors()));
+    }
+
+    /**
+     * With the conference service of the first server set to remove and to ping users who are idle for a minute, a
+     * user of muc4 who says nothing for two and a half minutes stays an occupant of muc2 and receives nothing from the
+     * first server: the activity of a remote occupant is not seen there, and a ping would go straight to their real
+     * address. The user of muc2 keeps talking, so that only the remote occupant is idle.
+     */
+    @Test
+    @Tag("fmuc-R77")
+    void occupantOfOtherServerIsNeitherRemovedNorPingedForBeingIdle() throws Exception {
+        // Arrange
+        final Federated federated = federate();
+        final Occupant local = federated.first();
+        final Occupant remote = federated.second();
+        final List<Stanza> sentToRemoteFromFirstServer = Collections.synchronizedList(new ArrayList<>());
+        remote.connection.addSyncStanzaListener(sentToRemoteFromFirstServer::add,
+                stanza -> stanza.getFrom() != null && stanza.getFrom().asDomainBareJid().toString().endsWith(XMPP1_DOMAIN));
+
+        // Act
+        final boolean stillListed;
+        final int entries;
+        try {
+            CONSOLE_1.setIdleUserSettings(CONFERENCE_SERVICE, 1);
+            final Instant end = Instant.now().plus(IDLE_OBSERVATION);
+            int sent = 0;
+            while (Instant.now().isBefore(end)) {
+                local.room.sendMessage(prefix + "keeping-active-" + (++sent));
+                Thread.sleep(10_000);
+            }
+            stillListed = local.seesOccupant(remote.nickname);
+            entries = CONSOLE_1.occupantsWithNickname(FEDERATED_ROOM_1, remote.nickname);
+        } finally {
+            CONSOLE_1.setIdleUserSettings(CONFERENCE_SERVICE, null);
+        }
+
+        // Assert
+        Assertions.assertAll(
+                () -> Assertions.assertTrue(stillListed, "A user in muc2 no longer saw " + remote.nickname + ", who was in muc4 throughout and said nothing for "
+                        + IDLE_OBSERVATION.toSeconds() + " seconds, with the idle kick of the first server set to one minute. The occupants they saw: " + local.describeOccupants() + "."),
+                () -> Assertions.assertEquals(1, entries, "The Occupants page of muc2 does not list the occupant of muc4 once."),
+                () -> Assertions.assertTrue(remote.room.isJoined(), "The user is still in muc4."),
+                () -> Assertions.assertTrue(sentToRemoteFromFirstServer.isEmpty(), "The first server sent stanzas straight to the user of muc4 (an idle ping, or a kick notice): "
+                        + sentToRemoteFromFirstServer.stream().map(stanza -> stanza.toXML().toString()).toList()));
+    }
+
+    /**
+     * Two users who took the same nickname, one in each room, while the link between the servers was down, cannot both
+     * keep it once the rooms are federated again: at least one of them is removed from their room with the conflict
+     * error that is used for a taken nickname, and what is left is the same on both sides.
+     */
+    @Test
+    @Tag("fmuc-R24")
+    @Tag("fmuc-R25")
+    void usersWhoTookTheSameNicknameWhileTheLinkWasDownDoNotBothKeepIt() throws Exception {
+        // Arrange
+        final Federated federated = federate();
+        final String nickname = "same-" + shortId();
+        final Occupant one;
+        final Occupant two;
+        cutRelay();
+        try {
+            Thread.sleep(3_000);
+            // Each room learns that the link is down from a message that comes back.
+            federated.first().room.sendMessage(prefix + "sent-during-the-break-in-muc2");
+            federated.second().room.sendMessage(prefix + "sent-during-the-break-in-muc4");
+            Thread.sleep(3_000);
+            one = join(FIRST.port(), FIRST.domain(), FIRST.otherUser(), PASSWORD, FIRST.room(), nickname, MucEnterConfiguration.Builder::requestNoHistory);
+            two = join(SECOND.port(), SECOND.domain(), SECOND.otherUser(), PASSWORD, SECOND.room(), nickname, MucEnterConfiguration.Builder::requestNoHistory);
+        } finally {
+            // Act
+            restoreRelay();
+        }
+        awaitFederation(federated.first(), federated.second());
+        final boolean someoneTold = await(() -> toldOfConflict(one) || toldOfConflict(two), DELIVERY_TIMEOUT);
+        Thread.sleep(ABSENCE_WINDOW.toMillis());
+
+        // Assert
+        final boolean oneTold = toldOfConflict(one);
+        final boolean twoTold = toldOfConflict(two);
+        Assertions.assertAll(
+                () -> Assertions.assertTrue(someoneTold, "Neither of the two users who hold the nickname " + nickname + ", one in each room, was removed with a "
+                        + "conflict error after the rooms were federated again. Errors received: " + one.describeErrors() + " and " + two.describeErrors() + "."),
+                () -> Assertions.assertEquals(!(oneTold && twoTold), federated.first().seesOccupant(nickname),
+                        "A user in muc2 sees the nickname if, and only if, one of the two users kept it. Occupants seen: " + federated.first().describeOccupants() + "."),
+                () -> Assertions.assertEquals(!(oneTold && twoTold), federated.second().seesOccupant(nickname),
+                        "A user in muc4 sees the nickname if, and only if, one of the two users kept it. Occupants seen: " + federated.second().describeOccupants() + "."),
+                () -> Assertions.assertTrue(federated.first().seesOccupant(federated.second().nickname) && federated.second().seesOccupant(federated.first().nickname),
+                        "The rooms are federated: the users who were there before see each other."));
+    }
+
+    private static boolean toldOfConflict(Occupant occupant) {
+        synchronized (occupant.errors) {
+            return occupant.errors.stream().anyMatch(stanza -> stanza.getError() != null && stanza.getError().getCondition() == StanzaError.Condition.conflict);
+        }
     }
 }
