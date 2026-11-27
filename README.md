@@ -123,6 +123,35 @@ What the classes test:
 - `FmucResilienceIT`: a broken link, a silent network failure, federation switched off and on, a client that drops.
 - `FmucJoiningServerRestartIT`, `FmucJoinedServerRestartIT`, and the `ProcessCrash` and `HostFailure` variants of each:
   one server goes down and comes back. Each class performs its scenario once, and each test reports one outcome of it.
+- `FmucJoinedNodeWireIT`, `FmucJoiningNodeWireIT`: one Openfire room against the fake FMUC node (see below), which plays
+  the other room, sends exactly what a test tells it to and keeps exactly what Openfire sends. In the first, a room of
+  the fake node joins `muc2`; in the second, `muc1` on the first server is given a room of the fake node to join, in
+  the admin console, for the length of each test. They check the stanzas of the wire format, which a test that only
+  compares what the users of two Openfire servers see cannot: two servers that are wrong in the same way would pass it.
+- `FmucAdminConsoleIT`: the Federation page of a room: the rooms that may join it, settings that it refuses, the state
+  of each federation, and stopping one.
+- `FmucLinkMeasurementIT`: not a test of FMUC but a measurement of what Openfire returns for a stanza that it cannot
+  deliver to another server, and of what a room answers to a ping. It is tagged `fmuc-diagnostic` and left out of the
+  FMUC run; run it with `./mvnw verify -Pfmuc -Dopenfire.it.fmuc.diagnostics=fmuc-excludes-nothing
+  -Dit.test=FmucLinkMeasurementIT`. It writes `fmuc-link-measurement.txt` beside the server logs.
+
+Each FMUC test names the rules that it proves of the FMUC profile of Openfire (the plan
+`doc/plans/2026-11-28-fmuc-federated-muc-rework.md` in the Openfire repository, rules R1 to R80), with JUnit tags:
+
+- `fmuc-R<n>`: the test proves rule R<n>, and fails until Openfire implements it;
+- `fmuc-needs-R<n>`: the test cannot pass until rule R<n> is implemented as well;
+- `fmuc-baseline-R<n>`: the test is about rule R<n> and passes on Openfire as it is, so it is never left out;
+- `fmuc-hold-and-repeat`: the test switches on the layer of rules R73 to R75
+  (`xmpp.muc.room.fmuc.link.hold-and-repeat`) for itself.
+
+A run can leave out the tests of rules that are not implemented yet, with a JUnit tag expression:
+`./mvnw verify -Pfmuc -Dopenfire.it.fmuc.excluded="fmuc-R17 | fmuc-needs-R17 | fmuc-hold-and-repeat"`. By default
+nothing is left out.
+
+The FMUC run shortens the timings of FMUC (`fmuc.sql`, in seconds): a join that is not answered times out after 10, a
+failed join is retried after 2, doubling to 10, a probe follows what was sent after 1, an idle link is probed every 20,
+and a probe that is not answered within 10 is a failure. The link timeout keeps its default of two minutes; a test of
+what happens when it passes lowers `xmpp.muc.room.fmuc.link.timeout` in the admin console and sets it back.
 
 Before the first test of each class, FMUC is switched on for both servers and federation of `muc2` and `muc4` is
 switched off and on again, so that no class depends on the one before it. The servers reach each other through the
@@ -130,8 +159,10 @@ relay (see "Breaking connections between the servers"), so that the tests can ta
 without Stream Management on the server-to-server connections, which is how Openfire is configured by default. Several
 classes stop, kill and start a server, and change the federation settings of a room and system properties through each
 server's admin console (`AdminConsole`); each restores what it changed afterwards, whether its tests passed or not. The
-tests use the admin console only to post its Federation and System Properties forms, because nothing else can change
-those settings on a running server; they read no state from its pages.
+tests use the admin console to post the forms of settings that nothing else can change on a running server (a room's
+Federation page, the System Properties page and a conference service's Idle User Settings page). `FmucAdminConsoleIT`
+tests the Federation page itself, and a few other tests read a room's Federation or Occupants page for what XMPP does
+not show: the state of a federation, or whether a server holds the same nickname twice.
 
 `./mvnw verify -Pfmuc,fmuc-stream-management` runs the same tests with Stream Management (XEP-0198) and resumption on
 the server-to-server connections (the overlay `stream-management.sql`), and writes to
@@ -146,10 +177,12 @@ repository to `target/fmuc-plugins`, and `FederatedTestEnvironment` copies it in
 the server's log reports that it has loaded it. Openfire looks for new plugins every 20 seconds, so this adds up to half
 a minute to the start of the run. The plugin is not installed in the default run.
 
-`FmucForgedSenderIT` and `FmucAccessIT` use a fake FMUC node (`FakeFmucNode`): an external component
-([XEP-0114](https://xmpp.org/extensions/xep-0114.html)) connected to the second server as
-`fmuc-peer.xmpp2.localhost.example`, which sends raw FMUC stanzas that reach `muc2` over the ordinary server-to-server
-connection. For it, the FMUC run makes the second server accept external components (an SQL overlay written for that
+`FmucForgedSenderIT`, `FmucAccessIT` and the wire-level classes use a fake FMUC node (`FakeFmucNode`): an external
+component ([XEP-0114](https://xmpp.org/extensions/xep-0114.html)) connected to the second server as
+`fmuc-peer.xmpp2.localhost.example`, which sends raw FMUC stanzas that reach the rooms of the first server over the
+ordinary server-to-server connection. It can play a joining room or a joined room (answering a join request with the
+occupants, history and subject that a test gives it, with a refusal, or not at all), answers or ignores pings, and can
+restrict itself to what the published XEP shows. For it, the FMUC run makes the second server accept external components (an SQL overlay written for that
 server only, with the secret `fmuc-peer-secret`), points the first server's DNS override for that domain at the relay,
 and has the relay forward a port on the host to the second server's component port (5275), which the federated
 environment does not publish. The methods that break the link between the servers leave that forwarding alone.
