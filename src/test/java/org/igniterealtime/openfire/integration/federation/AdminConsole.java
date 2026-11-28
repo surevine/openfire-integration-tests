@@ -188,16 +188,21 @@ public class AdminConsole {
     }
 
     /**
-     * Stops the federation of a room with one peer, as an administrator who clicks the stop link beside that peer on
-     * the Federation page of the room would.
+     * Stops the federation of a room with one peer, as an administrator who clicks the stop button beside that peer on
+     * the Federation page of the room would. Stopping a federation changes state, so it is a form post (the admin
+     * console accepts no state-changing action over GET), carrying the CSRF token that the page handed out.
      *
      * @param room the address of the room
      * @param peer the address of the room that it is federated with
      */
     public void stopRoomFederation(final String room, final String peer) throws IOException, InterruptedException {
-        get("muc-room-federation.jsp?roomJID=" + encode(room));
-        final HttpResponse<String> response = send(HttpRequest.newBuilder(URI.create(base + "muc-room-federation.jsp?roomJID=" + encode(room)
-                + "&stopSession=" + encode(peer) + "&csrf=" + encode(csrfCookie()))).GET().build());
+        final String page = "muc-room-federation.jsp";
+        get(page + "?roomJID=" + encode(room));
+        final Map<String, String> form = new LinkedHashMap<>();
+        form.put("roomJID", room);
+        form.put("stopSession", peer);
+        form.put("csrf", csrfCookie());
+        final HttpResponse<String> response = post(page, form);
         if (response.statusCode() != 200 && response.statusCode() != 302) {
             throw new IllegalStateException("The admin console at " + base + " did not stop the federation of " + room + " with " + peer
                     + " (HTTP " + response.statusCode() + ").");
