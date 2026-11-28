@@ -75,7 +75,8 @@ import java.util.stream.Stream;
  * two lists the rooms that may join it: {@code muc4} lists {@code muc2}, and {@code muc2} lists only a room on the
  * fake FMUC node of the tests ({@link #FMUC_PERMITTED_PEER_ROOM}). Rooms {@code muc1} and {@code muc3} are not
  * federated. The plugins in the directory that {@value #FMUC_PLUGIN_DIRECTORY_PROPERTY} names are then installed on
- * both servers.
+ * both servers. When {@value #FMUC_HOLD_AND_REPEAT_PROPERTY} is {@code true} as well, both servers start with the
+ * hold-and-repeat layer of FMUC switched on.
  */
 public class FederatedTestEnvironment {
     private static final Logger logger = LoggerFactory.getLogger(FederatedTestEnvironment.class);
@@ -128,6 +129,18 @@ public class FederatedTestEnvironment {
     // servers: each of its room updates matches a room on one server only.
     private static final String FMUC_OVERLAY = "fmuc.sql";
     private static final String FMUC_OVERLAY_TARGET = "zz-fmuc.sql";
+
+    /**
+     * The system property that, when {@code true} together with {@value #FMUC_PROPERTY}, switches on the hold-and-repeat
+     * layer of FMUC (rules R73 to R75 of the FMUC profile, {@code xmpp.muc.room.fmuc.link.hold-and-repeat}) on both
+     * servers. The Maven profile {@code fmuc-hold-and-repeat} sets it.
+     */
+    public static final String FMUC_HOLD_AND_REPEAT_PROPERTY = "openfire.it.fmuc.hold-and-repeat";
+
+    // The SQL overlay that switches the hold-and-repeat layer on for both servers, and its target. It sets one property
+    // with an upsert, so the order in which it and fmuc.sql are applied does not matter.
+    private static final String FMUC_HOLD_AND_REPEAT_OVERLAY = "fmuc-hold-and-repeat.sql";
+    private static final String FMUC_HOLD_AND_REPEAT_OVERLAY_TARGET = "zz-fmuc-hold-and-repeat.sql";
 
     /**
      * The system property that names a directory of Openfire plugins (jar files) to install on both servers when
@@ -419,6 +432,16 @@ public class FederatedTestEnvironment {
     }
 
     /**
+     * Whether the run switches the hold-and-repeat layer of FMUC on for both servers: {@value #FMUC_PROPERTY} and
+     * {@value #FMUC_HOLD_AND_REPEAT_PROPERTY} are both {@code true}.
+     *
+     * @return {@code true} if the servers start with {@code xmpp.muc.room.fmuc.link.hold-and-repeat} set to true
+     */
+    static boolean isFmucHoldAndRepeat() {
+        return isFmuc() && Boolean.parseBoolean(System.getProperty(FMUC_HOLD_AND_REPEAT_PROPERTY, "false"));
+    }
+
+    /**
      * Sets up SQL overlay directories with configuration files.
      *
      * Copies the script that configures how the servers authenticate to each other: with dialback, which disables
@@ -456,6 +479,12 @@ public class FederatedTestEnvironment {
                 Files.copy(Path.of("src/test/resources/docker/federation/" + FMUC_OVERLAY), fmucTarget, StandardCopyOption.REPLACE_EXISTING);
             } else {
                 Files.deleteIfExists(fmucTarget);
+            }
+            final Path holdAndRepeatTarget = Path.of("openfire-docker-compose/federation/sql/" + i + "/" + FMUC_HOLD_AND_REPEAT_OVERLAY_TARGET);
+            if (isFmucHoldAndRepeat()) {
+                Files.copy(Path.of("src/test/resources/docker/federation/" + FMUC_HOLD_AND_REPEAT_OVERLAY), holdAndRepeatTarget, StandardCopyOption.REPLACE_EXISTING);
+            } else {
+                Files.deleteIfExists(holdAndRepeatTarget);
             }
             final Path componentTarget = Path.of("openfire-docker-compose/federation/sql/" + i + "/" + COMPONENT_OVERLAY_TARGET);
             if (isFmuc() && i == 2) {
@@ -1234,6 +1263,7 @@ public class FederatedTestEnvironment {
             Files.deleteIfExists(Path.of("openfire-docker-compose/federation/sql/" + i + "/" + STREAM_MANAGEMENT_OVERLAY_TARGET));
             Files.deleteIfExists(Path.of("openfire-docker-compose/federation/sql/" + i + "/" + RELAY_OVERLAY_TARGET));
             Files.deleteIfExists(Path.of("openfire-docker-compose/federation/sql/" + i + "/" + FMUC_OVERLAY_TARGET));
+            Files.deleteIfExists(Path.of("openfire-docker-compose/federation/sql/" + i + "/" + FMUC_HOLD_AND_REPEAT_OVERLAY_TARGET));
             Files.deleteIfExists(Path.of("openfire-docker-compose/federation/sql/" + i + "/" + COMPONENT_OVERLAY_TARGET));
         }
     }

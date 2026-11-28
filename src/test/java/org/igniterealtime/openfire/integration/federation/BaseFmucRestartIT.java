@@ -313,7 +313,8 @@ public abstract class BaseFmucRestartIT extends BaseFmucIT {
      * While the other server is down, the survivor's room has found out: within the
      * {@value #SERVER_DOWN_OBSERVATION_SECONDS} seconds that the survivor is watched, its Federation page no longer
      * shows the federation as standing, but as waiting to join again (when the survivor's room is the joining room) or
-     * as interrupted (when it is the joined room). Together with {@link #survivorSeesNoChangeWhileOtherServerIsDown()}
+     * as interrupted (when it is the joined room); with the hold-and-repeat layer on, as Unconfirmed on either side, which
+     * it stays until the link timeout of two minutes has passed (R74). Together with {@link #survivorSeesNoChangeWhileOtherServerIsDown()}
      * this shows that the occupants stay listed although the failure was seen, and not because it went unnoticed.
      */
     @Test
@@ -321,12 +322,17 @@ public abstract class BaseFmucRestartIT extends BaseFmucIT {
     @Tag("fmuc-R71")
     void survivorsRoomFindsOutThatTheLinkFailedWhileOtherServerIsDown() {
         final boolean survivorJoins = !restartsJoiningServer();
-        final boolean foundOut = survivorJoins
+        // With the hold-and-repeat layer on (the profile fmuc-hold-and-repeat), a failure makes the link Unconfirmed on
+        // either side and does not interrupt the federation until the link timeout has passed (R74).
+        final String expected = isFmucHoldAndRepeat() ? "Unconfirmed" : survivorJoins ? "Waiting (or Joining again)" : "Interrupted";
+        final boolean foundOut = isFmucHoldAndRepeat()
+                ? survivorFederationPageWhileDown.contains("Unconfirmed")
+                : survivorJoins
                 ? survivorFederationPageWhileDown.contains("Waiting") || survivorFederationPageWhileDown.contains("Joining")
                 : survivorFederationPageWhileDown.contains("Interrupted");
         Assertions.assertTrue(foundOut, "After " + restartedDescription() + " " + failure().down + ", the Federation page of " + survivorRoom()
                 + " expected to show, " + SERVER_DOWN_OBSERVATION.toSeconds() + " seconds later, that its federation is "
-                + (survivorJoins ? "Waiting (or Joining again)" : "Interrupted") + ", but showed: " + survivorFederationPageWhileDown);
+                + expected + ", but showed: " + survivorFederationPageWhileDown);
     }
 
     /**

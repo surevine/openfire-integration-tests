@@ -596,6 +596,7 @@ public class FmucJoiningNodeWireIT extends BaseFmucWireIT {
     @Tag("fmuc-R62")
     @Tag("fmuc-R63")
     @Tag("fmuc-R10")
+    @Tag("fmuc-without-hold-and-repeat")
     void unansweredProbeIsRepairedByAJoinThatOccupantsDoNotSee() throws Exception {
         final Occupant ada = federateWithJoinedRoom();
         node.sendMessagesToBareAddress(true);
@@ -681,7 +682,7 @@ public class FmucJoiningNodeWireIT extends BaseFmucWireIT {
     @Tag("fmuc-R75")
     @Tag("fmuc-hold-and-repeat")
     void withHoldAndRepeatAShortFailureIsRepairedWithoutAJoin() throws Exception {
-        undo.add(() -> CONSOLE_1.setSystemProperty(HOLD_AND_REPEAT_PROPERTY, "false"));
+        undo.add(() -> CONSOLE_1.setSystemProperty(HOLD_AND_REPEAT_PROPERTY, HOLD_AND_REPEAT_OF_THE_RUN));
         CONSOLE_1.setSystemProperty(HOLD_AND_REPEAT_PROPERTY, "true");
         final Occupant ada = federateWithJoinedRoom();
         node.answerPings(FakeFmucNode.PingAnswer.NONE);

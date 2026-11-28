@@ -255,6 +255,11 @@
                      of target/failsafe-reports to which the run writes; the profile fmuc-stream-management changes both. -->
                 <openfire.it.fmuc.stream-management>false</openfire.it.fmuc.stream-management>
                 <openfire.it.fmuc.reports>fmuc</openfire.it.fmuc.reports>
+                <!-- Whether the servers start with the hold-and-repeat layer of FMUC switched on (rules R73 to R75), and
+                     a JUnit tag expression for the tests left out because of it; the profile fmuc-hold-and-repeat
+                     changes both. -->
+                <openfire.it.fmuc.hold-and-repeat>false</openfire.it.fmuc.hold-and-repeat>
+                <openfire.it.fmuc.layer-excluded>fmuc-excludes-nothing</openfire.it.fmuc.layer-excluded>
                 <!-- The Monitoring plugin, installed on both servers for Message Archive Management (XEP-0313) on the
                      rooms. 2.8.0 requires Openfire 5.1.0 or later. -->
                 <monitoring-plugin.version>2.8.0</monitoring-plugin.version>
@@ -335,7 +340,7 @@
                                     <groups>fmuc</groups>
                                     <!-- The convergence soak (tags fmuc-soak and fmuc-soak-restarts) runs only in the
                                          profile fmuc-soak. -->
-                                    <excludedGroups>(${openfire.it.fmuc.excluded}) | ${openfire.it.fmuc.diagnostics} | fmuc-soak | fmuc-soak-restarts</excludedGroups>
+                                    <excludedGroups>(${openfire.it.fmuc.excluded}) | ${openfire.it.fmuc.layer-excluded} | ${openfire.it.fmuc.diagnostics} | fmuc-soak | fmuc-soak-restarts</excludedGroups>
                                     <systemPropertyVariables>
                                         <openfire.it.s2s-authentication>dialback</openfire.it.s2s-authentication>
                                         <!-- The servers reach each other through the relay, so that the FMUC tests can
@@ -344,6 +349,7 @@
                                         <openfire.it.s2s-relay>true</openfire.it.s2s-relay>
                                         <openfire.it.stream-management>${openfire.it.fmuc.stream-management}</openfire.it.stream-management>
                                         <openfire.it.fmuc>true</openfire.it.fmuc>
+                                        <openfire.it.fmuc.hold-and-repeat>${openfire.it.fmuc.hold-and-repeat}</openfire.it.fmuc.hold-and-repeat>
                                         <openfire.it.fmuc.plugin-directory>${openfire.it.fmuc.plugin-directory}</openfire.it.fmuc.plugin-directory>
                                         <openfire.it.log-directory>${project.build.directory}/failsafe-reports/${openfire.it.fmuc.reports}</openfire.it.log-directory>
                                     </systemPropertyVariables>
@@ -368,6 +374,8 @@
             <properties>
                 <openfire.it.fmuc.stream-management>false</openfire.it.fmuc.stream-management>
                 <openfire.it.fmuc.soak.reports>fmuc-soak</openfire.it.fmuc.soak.reports>
+                <openfire.it.fmuc.hold-and-repeat>false</openfire.it.fmuc.hold-and-repeat>
+                <openfire.it.fmuc.layer-excluded>fmuc-excludes-nothing</openfire.it.fmuc.layer-excluded>
                 <openfire.it.fmuc.soak.groups>fmuc-soak</openfire.it.fmuc.soak.groups>
                 <openfire.it.fmuc.soak.seed>20261128</openfire.it.fmuc.soak.seed>
                 <openfire.it.fmuc.soak.steps>200</openfire.it.fmuc.soak.steps>
@@ -436,12 +444,13 @@
                                 </goals>
                                 <configuration>
                                     <groups>${openfire.it.fmuc.soak.groups}</groups>
-                                    <excludedGroups>(${openfire.it.fmuc.excluded}) | ${openfire.it.fmuc.diagnostics}</excludedGroups>
+                                    <excludedGroups>(${openfire.it.fmuc.excluded}) | ${openfire.it.fmuc.layer-excluded} | ${openfire.it.fmuc.diagnostics}</excludedGroups>
                                     <systemPropertyVariables>
                                         <openfire.it.s2s-authentication>dialback</openfire.it.s2s-authentication>
                                         <openfire.it.s2s-relay>true</openfire.it.s2s-relay>
                                         <openfire.it.stream-management>${openfire.it.fmuc.stream-management}</openfire.it.stream-management>
                                         <openfire.it.fmuc>true</openfire.it.fmuc>
+                                        <openfire.it.fmuc.hold-and-repeat>${openfire.it.fmuc.hold-and-repeat}</openfire.it.fmuc.hold-and-repeat>
                                         <openfire.it.fmuc.plugin-directory>${openfire.it.fmuc.plugin-directory}</openfire.it.fmuc.plugin-directory>
                                         <openfire.it.fmuc.soak.seed>${openfire.it.fmuc.soak.seed}</openfire.it.fmuc.soak.seed>
                                         <openfire.it.fmuc.soak.steps>${openfire.it.fmuc.soak.steps}</openfire.it.fmuc.soak.steps>
@@ -466,6 +475,23 @@
                 <openfire.it.fmuc.stream-management>true</openfire.it.fmuc.stream-management>
                 <openfire.it.fmuc.reports>fmuc-stream-management</openfire.it.fmuc.reports>
                 <openfire.it.fmuc.soak.reports>fmuc-soak-stream-management</openfire.it.fmuc.soak.reports>
+            </properties>
+        </profile>
+        <!-- The FMUC tests with the hold-and-repeat layer of FMUC (rules R73 to R75 of the FMUC profile) switched on
+             for both servers (the overlay fmuc-hold-and-repeat.sql, xmpp.muc.room.fmuc.link.hold-and-repeat = true):
+             ./mvnw verify -Pfmuc,fmuc-hold-and-repeat, and the soak with -Pfmuc-soak,fmuc-hold-and-repeat. Used together
+             with fmuc or fmuc-soak, whose executions it configures; it writes its reports and logs to directories of its
+             own. It leaves out the tests tagged fmuc-without-hold-and-repeat, which prove a base rule in a way that the
+             layer deliberately changes (a join, or an end notice, after a failure). Declared after
+             fmuc-stream-management, so that with both its directories win; -Dopenfire.it.fmuc.reports=<name> (or
+             -Dopenfire.it.fmuc.soak.reports) names another. -->
+        <profile>
+            <id>fmuc-hold-and-repeat</id>
+            <properties>
+                <openfire.it.fmuc.hold-and-repeat>true</openfire.it.fmuc.hold-and-repeat>
+                <openfire.it.fmuc.layer-excluded>fmuc-without-hold-and-repeat</openfire.it.fmuc.layer-excluded>
+                <openfire.it.fmuc.reports>fmuc-hold-and-repeat</openfire.it.fmuc.reports>
+                <openfire.it.fmuc.soak.reports>fmuc-soak-hold-and-repeat</openfire.it.fmuc.soak.reports>
             </properties>
         </profile>
     </profiles>
