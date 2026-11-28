@@ -176,7 +176,7 @@ public class FmucJoinedNodeWireIT extends BaseFmucWireIT {
         Assertions.assertAll(
                 () -> Assertions.assertNotNull(delay, "The subject at a join carries a delayed-delivery element: " + FakeFmucNode.xml(response.subject())),
                 () -> Assertions.assertNotNull(stamp, "The subject at a join carries sync_stamp: " + FakeFmucNode.xml(response.subject())),
-                () -> Assertions.assertEquals(parseStamp(delay), parseStamp(stamp), "Both state the time the subject was set."));
+                () -> Assertions.assertTrue(parseStamp(delay) != null && parseStamp(delay).equals(parseStamp(stamp)), "Both state the time the subject was set: delay " + delay + ", sync_stamp " + stamp));
     }
 
     @Test
@@ -197,7 +197,7 @@ public class FmucJoinedNodeWireIT extends BaseFmucWireIT {
                 () -> Assertions.assertEquals(NODE_ROOM_ADDRESS, history.get().getTo().toString(), "History goes to the joining room's bare address."),
                 () -> Assertions.assertEquals(member.nickname, nicknameOf(history.get()), "A history message comes from its author's occupant address."),
                 () -> Assertions.assertNotNull(delay, "Each history message carries its original time as a delayed-delivery element: " + FakeFmucNode.xml(history.get())),
-                () -> Assertions.assertTrue(!parseStamp(delay).isBefore(before) && !parseStamp(delay).isAfter(Instant.now()), "The delayed-delivery element states the time the message was sent: " + delay),
+                () -> Assertions.assertTrue(isBetween(delay, before, Instant.now()), "The delayed-delivery element states the time the message was sent: " + delay),
                 () -> Assertions.assertTrue(isUuid(FakeFmucNode.fmucAttribute(history.get(), "origin_id")), "A history message carries its identity as origin_id: " + FakeFmucNode.xml(history.get())));
     }
 
@@ -351,6 +351,8 @@ public class FmucJoinedNodeWireIT extends BaseFmucWireIT {
         announced.add(new String[]{renamed, other[1]});
 
         Assertions.assertAll(
+                () -> Assertions.assertTrue(await(() -> sawLeaveWithStatus(member, other[0], 303), DELIVERY_TIMEOUT), "The change is shown as a change of nickname (an unavailable presence with status 303 under the old nickname), "
+                        + "not as one occupant leaving and another joining. Presences seen: " + member.describePresencesOf(other[0])),
                 () -> Assertions.assertTrue(member.awaitOccupant(renamed, true, DELIVERY_TIMEOUT), "The occupant is shown under its new nickname. Occupants seen: " + member.describeOccupants()),
                 () -> Assertions.assertTrue(member.awaitOccupant(other[0], false, DELIVERY_TIMEOUT), "The occupant is no longer shown under its old nickname. Occupants seen: " + member.describeOccupants()));
     }
@@ -464,7 +466,7 @@ public class FmucJoinedNodeWireIT extends BaseFmucWireIT {
                 () -> Assertions.assertEquals(member.nickname, nicknameOf(sent.get()), "A message comes from its author's occupant address."),
                 () -> Assertions.assertEquals(member.connection.getUser().toString(), FakeFmucNode.fmucFrom(sent.get()), "The fmuc element names the author's real address."),
                 () -> Assertions.assertNotNull(stamp, "A message carries sync_stamp: " + FakeFmucNode.xml(sent.get())),
-                () -> Assertions.assertTrue(!parseStamp(stamp).isBefore(before) && !parseStamp(stamp).isAfter(Instant.now().plusSeconds(2)), "sync_stamp is the time the room accepted the message: " + stamp),
+                () -> Assertions.assertTrue(isBetween(stamp, before, Instant.now().plusSeconds(2)), "sync_stamp is the time the room accepted the message: " + stamp),
                 () -> Assertions.assertTrue(isUuid(FakeFmucNode.fmucAttribute(sent.get(), "origin_id")), "A message carries its identity, a UUID, as origin_id: " + FakeFmucNode.xml(sent.get())),
                 () -> Assertions.assertEquals(1, receivedFrom(FEDERATED_ROOM_1, stanza -> isGroupchatWithBody(stanza, body)).size(), "A message is sent once."));
     }

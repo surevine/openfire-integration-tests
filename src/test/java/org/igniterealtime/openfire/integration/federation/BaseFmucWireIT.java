@@ -132,7 +132,23 @@ public abstract class BaseFmucWireIT extends BaseFmucIT {
         }
     }
 
+    /**
+     * The instant that a timestamp states, or null when there is none or it cannot be parsed, so that an assertion on a
+     * stanza that lacks one fails with its message and not with an exception.
+     */
     protected static Instant parseStamp(final String stamp) {
-        return Instant.parse(stamp);
+        try {
+            return stamp == null ? null : Instant.parse(stamp);
+        } catch (java.time.format.DateTimeParseException e) {
+            return null;
+        }
+    }
+
+    /**
+     * Whether a timestamp states an instant that is not before one instant and not after another.
+     */
+    protected static boolean isBetween(final String stamp, final Instant notBefore, final Instant notAfter) {
+        final Instant instant = parseStamp(stamp);
+        return instant != null && !instant.isBefore(notBefore) && !instant.isAfter(notAfter);
     }
 }

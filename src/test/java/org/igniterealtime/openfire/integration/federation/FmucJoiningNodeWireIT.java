@@ -10,6 +10,7 @@ import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
+import org.jxmpp.jid.impl.JidCreate;
 import org.jxmpp.jid.parts.Resourcepart;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -129,7 +130,8 @@ public class FmucJoiningNodeWireIT extends BaseFmucWireIT {
     @Tag("fmuc-R6")
     void emptyRoomSendsNothingAndTheFirstUserStartsTheFederation() throws Exception {
         Thread.sleep(QUIET.toMillis());
-        final int whileEmpty = node.received().size();
+        // Only what the room sends counts: the node's own server asks every component what it is.
+        final int whileEmpty = fromRoom().size();
 
         final Occupant ada = joinRoom(USER_1);
         final boolean asked = joined.awaitJoinRequests(1, WIRE_TIMEOUT);
@@ -137,7 +139,7 @@ public class FmucJoiningNodeWireIT extends BaseFmucWireIT {
         Thread.sleep(QUIET.toMillis());
 
         Assertions.assertAll(
-                () -> Assertions.assertEquals(0, whileEmpty, "A room with an outbound peer and no occupant sends nothing: " + received()),
+                () -> Assertions.assertEquals(0, whileEmpty, "A room with an outbound peer and no occupant sends nothing: " + FakeFmucNode.describe(fromRoom())),
                 () -> Assertions.assertTrue(asked, "The room starts a federation when its first user joins: " + received()),
                 () -> Assertions.assertEquals(1, joined.joinRequests().size(), "One join request is sent: a second user who joins does not cause another: " + FakeFmucNode.describe(joined.joinRequests())),
                 () -> Assertions.assertEquals(ada.nickname, nicknameOf(request(0)), "The request is for the first user."));
@@ -175,7 +177,7 @@ public class FmucJoiningNodeWireIT extends BaseFmucWireIT {
         Assertions.assertTrue(joined.awaitJoinRequests(1, WIRE_TIMEOUT), "muc1 did not send a join request: " + received());
         final String stamp = FakeFmucNode.fmucAttribute(request(0), "sync_stamp");
         Assertions.assertNotNull(stamp, "A join request carries sync_stamp: " + FakeFmucNode.xml(request(0)));
-        Assertions.assertTrue(!parseStamp(stamp).isBefore(before) && !parseStamp(stamp).isAfter(Instant.now().plusSeconds(2)), "sync_stamp is the time the room accepted the presence: " + stamp);
+        Assertions.assertTrue(isBetween(stamp, before, Instant.now().plusSeconds(2)), "sync_stamp is the time the room accepted the presence: " + stamp);
     }
 
     @Test
@@ -283,7 +285,7 @@ public class FmucJoiningNodeWireIT extends BaseFmucWireIT {
         Assertions.assertAll(
                 () -> Assertions.assertTrue(first && second && third, "After a refusal the room tries again, and again: " + FakeFmucNode.describe(joined.joinRequests())),
                 () -> Assertions.assertTrue(firstInterval.compareTo(RETRY_INITIAL.minusMillis(500)) >= 0, "It waits for the initial retry interval (" + RETRY_INITIAL.toSeconds() + " s) first, but tried again after " + firstInterval.toMillis() + " ms."),
-                () -> Assertions.assertEquals("true", FakeFmucNode.fmucAttribute(request(1), "initial"), "Every join request carries the first-join marker."),
+                () -> Assertions.assertEquals("true", joined.joinRequests().size() < 2 ? null : FakeFmucNode.fmucAttribute(request(1), "initial"), "Every join request carries the first-join marker."),
                 () -> Assertions.assertTrue(ada.room.isJoined() && ada.awaitBody(body, DELIVERY_TIMEOUT).isPresent(), "The room works as an ordinary room."),
                 () -> Assertions.assertTrue(ada.errors.isEmpty(), "Its users are told nothing: " + ada.describeErrors()));
     }
@@ -348,7 +350,10 @@ public class FmucJoiningNodeWireIT extends BaseFmucWireIT {
         final Optional<Stanza> oldNickname = awaitFrom(ROOM, stanza -> isUnavailablePresenceOf(stanza, bea.nickname), WIRE_TIMEOUT);
         final Optional<Stanza> newNickname = awaitFrom(ROOM, stanza -> isAvailablePresenceOf(stanza, renamed), WIRE_TIMEOUT);
         node.forgetReceived();
-        bea.room.leave();
+        // The leave is sent as a stanza: Smack no longer regards its user as joined once the nickname has changed
+        // (MultiUserChat.leave throws MucNotJoinedException), although the room does.
+        bea.connection.sendStanza(bea.connection.getStanzaFactory().buildPresenceStanza().ofType(Presence.Type.unavailable)
+                .to(JidCreate.entityFullFrom(ROOM + "/" + renamed)).build());
         final Optional<Stanza> leave = awaitFrom(ROOM, stanza -> isUnavailablePresenceOf(stanza, renamed), WIRE_TIMEOUT);
 
         Assertions.assertTrue(joinPresence.isPresent() && update.isPresent() && oldNickname.isPresent() && newNickname.isPresent() && leave.isPresent(),
@@ -617,7 +622,7 @@ public class FmucJoiningNodeWireIT extends BaseFmucWireIT {
         Assertions.assertAll(
                 () -> Assertions.assertEquals("true", FakeFmucNode.fmucAttribute(request(1), "initial"), "The new join carries the first-join marker."),
                 () -> Assertions.assertNotNull(since, "A join after an interrupted federation asks for the history since the latest timestamp received: " + FakeFmucNode.xml(request(1))),
-                () -> Assertions.assertTrue(Duration.between(parseStamp(since), benSaidAt.minusSeconds(60)).abs().compareTo(Duration.ofSeconds(5)) < 0, "'since' is the latest sync_stamp received from the node, less one minute, but was " + since + " for a latest stamp of about " + benSaidAt),
+                () -> Assertions.assertTrue(isBetween(since, benSaidAt.minusSeconds(65), benSaidAt.minusSeconds(55)), "'since' is the latest sync_stamp received from the node, less one minute, but was " + since + " for a latest stamp of about " + benSaidAt),
                 () -> Assertions.assertTrue(ada.seesOccupant(BEN) && !sawLeaveSince(ada, BEN, presencesBefore), "The peer's occupant stayed listed throughout: the user saw no change."),
                 () -> Assertions.assertTrue(ada.errors.isEmpty(), "The user received no error: " + ada.describeErrors()),
                 () -> Assertions.assertTrue(resentUnconfirmed.isPresent() && resentDuring.isPresent(), "After the join completes, the joining node sends what the peer missed: what it had sent without confirmation, and what was said while interrupted: " + received()),
