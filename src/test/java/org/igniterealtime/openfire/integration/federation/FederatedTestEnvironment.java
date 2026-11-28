@@ -8,6 +8,7 @@ import org.slf4j.LoggerFactory;
 
 import java.io.File;
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.net.InetSocketAddress;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -16,8 +17,15 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.stream.Stream;
 
 /**
@@ -207,6 +215,21 @@ public class FederatedTestEnvironment {
     // longer than any test, so that the data is held until releaseRelayed() removes them.
     private static final String HOLD_TOXIC = "hold";
     private static final Duration HOLD_LATENCY = Duration.ofHours(1);
+
+    // How long releaseRelayed() waits for the relay to remove the hold toxics before it closes the connections instead.
+    // A removal that can flush what was held takes milliseconds; one that cannot (the connection's other end has closed)
+    // makes Toxiproxy retry the write every 5 seconds and answer 503 only much later, and its HTTP client has no timeout.
+    private static final Duration RELEASE_TIMEOUT = Duration.ofSeconds(5);
+    private static final int RESET_ATTEMPTS = 5;
+    private static final Duration RESET_BACK_OFF = Duration.ofMillis(500);
+
+    // Runs calls to the relay's API that releaseRelayed() may abandon; daemon threads, so that one still blocked in the
+    // relay does not keep the JVM alive.
+    private static final ExecutorService RELAY_API_CALLS = Executors.newCachedThreadPool(runnable -> {
+        final Thread thread = new Thread(runnable, "relay-api-call");
+        thread.setDaemon(true);
+        return thread;
+    });
 
     /**
      * What the relay drops, on the connections to a server: what the server that opened the connection sends on it, or
@@ -673,16 +696,92 @@ public class FederatedTestEnvironment {
      * is removed), and relays as normal from then on. Connections stay open, unless a server closed one during the
      * failure.
      *
-     * @throws IOException if the relay cannot be configured
+     * Toxiproxy cannot remove a latency toxic that holds data for a connection whose other end has closed meanwhile: it
+     * cannot write that data, retries every 5 seconds, and eventually answers 503. This happens with Stream Management,
+     * where the servers keep writing to (and resume over) the held connections. When removing a proxy's hold toxics fails,
+     * or takes longer than {@link #RELEASE_TIMEOUT}, the relay disables that proxy, which closes every connection through
+     * it and drops what it held, removes its toxics and enables it again: the failure then ends with dead connections,
+     * within a few seconds of the planned time. A warning in the log says when this happened. Either way, every proxy is
+     * left enabled and without toxics.
+     *
+     * @throws IOException if the relay cannot be configured, or is not left enabled without toxics
      */
     public static void releaseRelayed() throws IOException {
+        final List<Proxy> proxies = serverToServerProxies();
+        final Map<Proxy, CompletableFuture<Void>> removals = new LinkedHashMap<>();
+        for (final Proxy proxy : proxies) {
+            removals.put(proxy, CompletableFuture.runAsync(() -> {
+                try {
+                    for (final var toxic : proxy.toxics().getAll()) {
+                        if (toxic.getName().startsWith(HOLD_TOXIC)) {
+                            toxic.remove();
+                        }
+                    }
+                } catch (final IOException e) {
+                    throw new UncheckedIOException(e);
+                }
+            }, RELAY_API_CALLS));
+        }
+        final Instant deadline = Instant.now().plus(RELEASE_TIMEOUT);
+        for (final Map.Entry<Proxy, CompletableFuture<Void>> removal : removals.entrySet()) {
+            final Proxy proxy = removal.getKey();
+            final Duration remaining = Duration.between(Instant.now(), deadline);
+            try {
+                removal.getValue().get(Math.max(0, remaining.toMillis()), TimeUnit.MILLISECONDS);
+            } catch (final ExecutionException | TimeoutException e) {
+                final String reason = e instanceof TimeoutException
+                        ? "it did not answer within " + RELEASE_TIMEOUT.toSeconds() + " s"
+                        : String.valueOf(e.getCause().getMessage());
+                logger.warn("The relay could not pass on what it held for {} ({}): it cannot flush data that its hold toxic "
+                        + "buffered for a connection whose other end has closed. Closing every connection through that proxy "
+                        + "instead, which drops what it held; the silent failure ends with dead connections.", proxy.getName(), reason);
+                resetHeldProxy(proxy);
+            } catch (final InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new IOException("Interrupted while releasing the relay", e);
+            }
+        }
         for (final Proxy proxy : serverToServerProxies()) {
-            for (final var toxic : proxy.toxics().getAll()) {
-                if (toxic.getName().startsWith(HOLD_TOXIC)) {
+            if (!proxy.isEnabled() || !proxy.toxics().getAll().isEmpty()) {
+                throw new IOException("The relay's proxy " + proxy.getName() + " was not left enabled without toxics after the release: "
+                        + "enabled " + proxy.isEnabled() + ", toxics " + proxy.toxics().getAll());
+            }
+        }
+        logger.info("Released the relay.");
+    }
+
+    /**
+     * Ends the hold on one proxy when removing its hold toxic failed: disables the proxy, which closes every connection
+     * through it and so unblocks the toxic, removes what toxics are left (retrying briefly, as a removal that was still
+     * running may finish meanwhile), and enables the proxy again.
+     */
+    private static void resetHeldProxy(final Proxy proxy) throws IOException {
+        proxy.disable();
+        IOException lastFailure = null;
+        for (int attempt = 1; attempt <= RESET_ATTEMPTS; attempt++) {
+            lastFailure = null;
+            try {
+                final var left = relay.getProxy(proxy.getName()).toxics().getAll();
+                for (final var toxic : left) {
                     toxic.remove();
+                }
+                break;
+            } catch (final IOException e) {
+                lastFailure = e;
+                logger.info("Removing the toxics of {} after disabling it failed (attempt {} of {}): {}", proxy.getName(), attempt, RESET_ATTEMPTS, e.getMessage());
+                try {
+                    Thread.sleep(RESET_BACK_OFF.toMillis());
+                } catch (final InterruptedException ie) {
+                    Thread.currentThread().interrupt();
+                    throw new IOException("Interrupted while resetting the relay's proxy " + proxy.getName(), ie);
                 }
             }
         }
+        proxy.enable();
+        if (lastFailure != null) {
+            throw lastFailure;
+        }
+        logger.info("Closed every connection through the relay's proxy {} and removed its toxics; it relays new connections as normal.", proxy.getName());
     }
 
     /**

@@ -230,6 +230,8 @@ Server 2 (xmpp2.localhost.example):
   (`dropRelayed`), break the connections through it (`breakRelayedConnections`), take the link down and up again
   (`cutRelay`, `restoreRelay`), or hold back everything it relays without closing any connection, a silent network
   failure, and release it in order afterwards (`holdRelayed`, `releaseRelayed`, with Toxiproxy's latency toxic).
+  Toxiproxy cannot release what it held for a connection whose other end closed during the hold (it answers 503);
+  `releaseRelayed` then closes every connection through that proxy instead, within a few seconds, and logs a warning.
 - **Restarting a server.** `FederatedTestEnvironment.stopServer` and `startServer` stop and start one server's
   container, which keeps its files and its database, and wait until it accepts client connections again and has
   loaded the installed plugins again. `killServer` kills the container instead (`docker kill`), as a crash of the
