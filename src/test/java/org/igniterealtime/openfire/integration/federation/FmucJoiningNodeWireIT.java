@@ -163,7 +163,15 @@ public class FmucJoiningNodeWireIT extends BaseFmucWireIT {
                 () -> Assertions.assertEquals("true", FakeFmucNode.fmucAttribute(request, "initial"), "It carries the first-join marker."),
                 () -> Assertions.assertTrue(FakeFmucNode.xml(request).contains(status), "It is the user's own presence, with the status they joined with: " + FakeFmucNode.xml(request)),
                 () -> Assertions.assertNotNull(FakeFmucNode.attributeOf(request, "item", "role"), "It carries the 'muc#user' item with the user's role."),
-                () -> Assertions.assertNull(FakeFmucNode.attributeOf(request, "history", "since"), "A room that has not joined that node before asks for all the history that the peer holds."));
+                () -> Assertions.assertTrue(isHistoryLimit(FakeFmucNode.attributeOf(request, "history", "maxstanzas")), "It carries a 'history' element whose 'maxstanzas' is the number of messages the room's history keeps (0 to 1000): " + FakeFmucNode.xml(request)),
+                () -> Assertions.assertNull(FakeFmucNode.attributeOf(request, "history", "since"), "A room that has not joined that node before sends no 'since'."));
+    }
+
+    private static boolean isHistoryLimit(final String maxstanzas) {
+        if (maxstanzas == null || !maxstanzas.matches("\\d{1,4}")) {
+            return false;
+        }
+        return Integer.parseInt(maxstanzas) <= 1000;
     }
 
     @Test
