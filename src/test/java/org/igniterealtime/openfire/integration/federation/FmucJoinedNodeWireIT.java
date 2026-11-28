@@ -65,7 +65,7 @@ public class FmucJoinedNodeWireIT extends BaseFmucWireIT {
         member = join(XMPP1_PORT, XMPP1_DOMAIN, USER_1, PASSWORD, FEDERATED_ROOM_1, USER_1 + "-" + shortId(), MucEnterConfiguration.Builder::requestNoHistory);
         connectNode();
         nodeNickname = "wire-" + shortId();
-        nodeUser = "wire-user-" + shortId() + "@" + node.domain() + "/fake";
+        nodeUser = "wire-user-" + shortId() + "@" + FakeFmucNode.REMOTE_USER_DOMAIN + "/fake";
     }
 
     @AfterEach
@@ -115,7 +115,7 @@ public class FmucJoinedNodeWireIT extends BaseFmucWireIT {
      * The node announces a further occupant of its room, as the profile has it: a presence without the 'muc' element.
      */
     private String[] announce(String nickname, String role, String affiliation, String payload, boolean withJid) throws Exception {
-        final String user = nickname + "@" + node.domain() + "/fake";
+        final String user = nickname + "@" + FakeFmucNode.REMOTE_USER_DOMAIN + "/fake";
         announced.add(new String[]{nickname, user});
         node.sendPresence(NODE_ROOM, FEDERATED_ROOM_1 + "/" + nickname, nickname, user, role, affiliation, payload, withJid ? user : null);
         return new String[]{nickname, user};
@@ -387,6 +387,9 @@ public class FmucJoinedNodeWireIT extends BaseFmucWireIT {
     @Test
     @Tag("fmuc-R23")
     void nothingIsSentStraightToTheRealAddressOfANodesOccupant() throws Exception {
+        // A real address on the node's own domain, so that anything sent to it reaches the node and is seen. The second
+        // server hosts that domain and so drops the occupant when muc2 passes it on (R44); this test watches muc2 only.
+        nodeUser = "wire-user-" + shortId() + "@" + node.domain() + "/fake";
         joinAsNode();
         final Occupant admin = join(XMPP1_PORT, XMPP1_DOMAIN, ADMIN, ADMIN_PASSWORD, FEDERATED_ROOM_1, ADMIN + "-" + shortId(), MucEnterConfiguration.Builder::requestNoHistory);
 
@@ -412,7 +415,7 @@ public class FmucJoinedNodeWireIT extends BaseFmucWireIT {
     void occupantWhoseNicknameIsTakenIsReturnedWithAConflict() throws Exception {
         joinAsNode();
         node.forgetReceived();
-        final String impostor = "impostor-" + shortId() + "@" + node.domain() + "/fake";
+        final String impostor = "impostor-" + shortId() + "@" + FakeFmucNode.REMOTE_USER_DOMAIN + "/fake";
 
         node.sendPresence(NODE_ROOM, FEDERATED_ROOM_1 + "/" + member.nickname, member.nickname, impostor, "participant", "none", "", impostor);
         final Optional<Stanza> returned = awaitFrom(FEDERATED_ROOM_1, stanza -> stanza instanceof Presence presence && presence.getType() == Presence.Type.error, WIRE_TIMEOUT);
@@ -430,7 +433,7 @@ public class FmucJoinedNodeWireIT extends BaseFmucWireIT {
     @Test
     @Tag("fmuc-R80")
     void joinRequestWhoseOccupantCollidesIsAnsweredAndThenReturned() throws Exception {
-        final String impostor = "impostor-" + shortId() + "@" + node.domain() + "/fake";
+        final String impostor = "impostor-" + shortId() + "@" + FakeFmucNode.REMOTE_USER_DOMAIN + "/fake";
 
         node.sendJoin(NODE_ROOM, FEDERATED_ROOM_1, member.nickname, impostor, "participant", "none");
         final Optional<FakeFmucNode.JoinResponse> response = node.awaitJoinResponse(NODE_ROOM, FEDERATED_ROOM_1, JOIN_RESPONSE_TIMEOUT);
@@ -612,7 +615,7 @@ public class FmucJoinedNodeWireIT extends BaseFmucWireIT {
         // An occupant whose full address is already in the room (R45).
         node.sendPresence(NODE_ROOM, FEDERATED_ROOM_1 + "/copy-" + shortId(), "copy-" + shortId(), memberAddress, "moderator", "owner", "", memberAddress);
         // History that speaks for a local occupant (R46).
-        node.sendDelayed(NODE_ROOM, FEDERATED_ROOM_1, member.nickname, "someone@" + node.domain() + "/fake", "h1", forgedHistory, UUID.randomUUID().toString(), Instant.now().minusSeconds(60));
+        node.sendDelayed(NODE_ROOM, FEDERATED_ROOM_1, member.nickname, "someone@" + FakeFmucNode.REMOTE_USER_DOMAIN + "/fake", "h1", forgedHistory, UUID.randomUUID().toString(), Instant.now().minusSeconds(60));
         final String body = prefix + "well-formed";
         node.sendGroupchat(NODE_ROOM, FEDERATED_ROOM_1, nodeNickname, nodeUser, body);
         final boolean wellFormedDelivered = member.awaitBody(body, DELIVERY_TIMEOUT).isPresent();

@@ -81,6 +81,15 @@ public class FakeFmucNode implements AutoCloseable {
     private static final Logger logger = LoggerFactory.getLogger(FakeFmucNode.class);
 
     public static final String FMUC_NAMESPACE = "http://isode.com/protocol/fmuc";
+
+    /**
+     * The domain of the real addresses of the users that a test has the node announce: a domain that neither server of
+     * the test environment hosts (RFC 6761 reserves "example"). A server drops the announcement of an occupant whose
+     * real address is on a domain it hosts, its external components included (R44), so a user on the node's own domain
+     * would not be passed on to a room on the second server. Nothing is delivered to these addresses.
+     */
+    public static final String REMOTE_USER_DOMAIN = "remote.example";
+
     private static final String MUC_NAMESPACE = "http://jabber.org/protocol/muc";
     private static final String MUC_USER_NAMESPACE = "http://jabber.org/protocol/muc#user";
     private static final String DISCO_INFO_NAMESPACE = "http://jabber.org/protocol/disco#info";

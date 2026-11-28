@@ -259,7 +259,7 @@ public class FmucForgedSenderIT extends BaseFmucIT {
     private String sendMessageFromAuthorWhoIsNotAnOccupant() throws Exception {
         final String ghostNickname = "ghost-" + shortId();
         final String forged = prefix + "forged-as-" + ghostNickname;
-        node.sendGroupchat(NODE_ROOM, FEDERATED_ROOM_1, ghostNickname, "ghost@" + node.domain() + "/fake", forged);
+        node.sendGroupchat(NODE_ROOM, FEDERATED_ROOM_1, ghostNickname, "ghost@" + FakeFmucNode.REMOTE_USER_DOMAIN + "/fake", forged);
         Assertions.assertTrue(awaitNewServerLogLine(XMPP1_DOMAIN, List.of(), SERVER_LOG_TIMEOUT, forged).isPresent(),
                 "The first server's log did not show, within " + SERVER_LOG_TIMEOUT.toSeconds() + " seconds, that it had received the "
                 + "message from an author who is not an occupant, so the test could not show anything.");
@@ -476,7 +476,7 @@ public class FmucForgedSenderIT extends BaseFmucIT {
                 observer.nickname + " in muc2 did not see " + peer.nickname + " of muc4 in the room, so the test could not show anything.");
 
         node = FakeFmucNode.connect(fmucPeerComponentAddress(), FMUC_PEER_COMPONENT_DOMAIN, FMUC_PEER_COMPONENT_SECRET);
-        final NodeOccupant mallory = new NodeOccupant("mallory-" + shortId(), "mallory@" + node.domain() + "/fake");
+        final NodeOccupant mallory = new NodeOccupant("mallory-" + shortId(), "mallory@" + FakeFmucNode.REMOTE_USER_DOMAIN + "/fake");
         nodeOccupants.add(mallory);
         node.sendJoin(NODE_ROOM, FEDERATED_ROOM_1, mallory.nickname(), mallory.address(), MUCRole.participant.name(), MUCAffiliation.none.name());
         final Optional<FakeFmucNode.JoinResponse> response = node.awaitJoinResponse(NODE_ROOM, FEDERATED_ROOM_1, JOIN_RESPONSE_TIMEOUT);
@@ -719,7 +719,7 @@ public class FmucForgedSenderIT extends BaseFmucIT {
 
         // Act
         for (int i = 0; i < 5; i++) {
-            node.sendGroupchat(NODE_ROOM, FEDERATED_ROOM_1, "ghost-" + shortId(), "ghost@" + node.domain() + "/fake", prefix + "from-nobody-" + i);
+            node.sendGroupchat(NODE_ROOM, FEDERATED_ROOM_1, "ghost-" + shortId(), "ghost@" + FakeFmucNode.REMOTE_USER_DOMAIN + "/fake", prefix + "from-nobody-" + i);
         }
         Thread.sleep(ERROR_WINDOW.toMillis());
         final List<String> warnings = newServerLogLines(XMPP1_DOMAIN, WARNING_IN_LOG, warningsBefore).stream().filter(line -> line.contains(FMUC_IN_LOG)).toList();
