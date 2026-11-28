@@ -230,10 +230,10 @@ Server 2 (xmpp2.localhost.example):
   (`dropRelayed`), break the connections through it (`breakRelayedConnections`), take the link down and up again
   (`cutRelay`, `restoreRelay`), or hold back everything it relays without closing any connection, a silent network
   failure, and release it in order afterwards (`holdRelayed`, `releaseRelayed`, with Toxiproxy's latency toxic).
-  Toxiproxy cannot release what it held for a connection whose other end closed during the hold (it answers 503);
-  `releaseRelayed` then closes every connection through that proxy instead (disabling it through the relay's API,
-  retrying while the relay is busy, and resetting the whole relay as a last resort), logs a warning, and logs how long
-  the release took.
+  Toxiproxy cannot release what it held for a connection whose other end closed during the hold, and its API stops
+  answering until it gives up; this happens with Stream Management in the long silent failures. `releaseRelayed` then
+  restarts the relay container (keeping its address on the network) and creates its proxies again, which closes every
+  connection through it and drops what it held; it logs a warning, and how long the release took.
 - **Restarting a server.** `FederatedTestEnvironment.stopServer` and `startServer` stop and start one server's
   container, which keeps its files and its database, and wait until it accepts client connections again and has
   loaded the installed plugins again. `killServer` kills the container instead (`docker kill`), as a crash of the

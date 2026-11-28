@@ -1,6 +1,5 @@
 package org.igniterealtime.openfire.integration.federation;
 
-import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import eu.rekawek.toxiproxy.Proxy;
@@ -228,17 +227,14 @@ public class FederatedTestEnvironment {
     // A removal that can flush what was held takes milliseconds; one that cannot (the connection's other end has closed)
     // makes Toxiproxy retry the write every 5 seconds and answer 503 only much later, and its HTTP client has no timeout.
     private static final Duration RELEASE_TIMEOUT = Duration.ofSeconds(5);
-    // When that removal fails, releaseRelayed() disables the proxy, removes its toxics and enables it again through the
-    // relay's API directly (with timeouts, and reading whatever the relay answers, which is not always JSON while a
-    // removal is stuck), retrying every RESET_BACK_OFF for up to FALLBACK_TIMEOUT; then, if that has not worked, it
-    // resets the whole relay (POST /reset: every proxy enabled, every toxic removed), retrying for up to RESET_TIMEOUT.
-    private static final Duration FALLBACK_TIMEOUT = Duration.ofSeconds(15);
-    private static final Duration RESET_TIMEOUT = Duration.ofSeconds(15);
-    private static final Duration RESET_BACK_OFF = Duration.ofMillis(500);
+    // When that removal fails, releaseRelayed() restarts the relay container instead; it then checks the relay through
+    // its API directly, with timeouts, reading whatever the relay answers.
     private static final int RELAY_API_CONNECT_TIMEOUT_MS = 1000;
     private static final int RELAY_API_READ_TIMEOUT_MS = 3000;
     // The relay's API, as http://host:port, for the calls that do not go through the client library.
     private static String relayApi;
+    // The Docker network that the relay is on: that of the federated environment.
+    private static String relayNetwork;
 
     // Runs calls to the relay's API that releaseRelayed() may abandon; daemon threads, so that one still blocked in the
     // relay does not keep the JVM alive.
@@ -636,6 +632,17 @@ public class FederatedTestEnvironment {
         }
         run.add(RELAY_IMAGE);
         docker(true, run.toArray(new String[0]));
+        relayNetwork = network;
+        configureRelay();
+    }
+
+    /**
+     * Connects to the API of the relay container that is running, waits until it answers, and creates its proxies, as
+     * {@link #startRelay()} and {@link #restartRelay()} need. The relay keeps no configuration of its own, so a
+     * restarted relay has no proxies until this creates them; the host ports that Docker publishes may differ after a
+     * restart, so they are read again.
+     */
+    private static void configureRelay() throws IOException, InterruptedException {
         final String api = docker(true, "port", RELAY_CONTAINER, RELAY_API_PORT + "/tcp").lines().findFirst().orElseThrow();
         relay = new ToxiproxyClient(api.substring(0, api.lastIndexOf(':')), Integer.parseInt(api.substring(api.lastIndexOf(':') + 1)));
         relayApi = "http://" + api;
@@ -661,6 +668,27 @@ public class FederatedTestEnvironment {
             componentAddress = new InetSocketAddress(published.substring(0, published.lastIndexOf(':')),
                     Integer.parseInt(published.substring(published.lastIndexOf(':') + 1)));
         }
+    }
+
+    /**
+     * Restarts the relay container and creates its proxies again, as {@link #startRelay()} set them up: the last resort
+     * of {@link #releaseRelayed()} when the relay's API is wedged. Stopping the container ends the relay's process, so
+     * the operating system closes every connection through it and what the relay held is lost. The relay keeps its
+     * address on the network (it is connected again with the same address, should Docker have given it another), so
+     * that the servers, which reach it by name, find it at once.
+     */
+    private static void restartRelay() throws IOException, InterruptedException {
+        final String addressFormat = "{{(index .NetworkSettings.Networks \"" + relayNetwork + "\").IPAddress}}";
+        final String address = docker(true, "inspect", "--format", addressFormat, RELAY_CONTAINER);
+        docker(true, "restart", "--time", "1", RELAY_CONTAINER);
+        final String restartedAddress = docker(true, "inspect", "--format", addressFormat, RELAY_CONTAINER);
+        if (!address.equals(restartedAddress)) {
+            logger.warn("The restarted relay has the address {} instead of {}; connecting it to {} with its old address again.",
+                    restartedAddress, address, relayNetwork);
+            docker(true, "network", "disconnect", relayNetwork, RELAY_CONTAINER);
+            docker(true, "network", "connect", "--ip", address, "--alias", RELAY_HOST, relayNetwork, RELAY_CONTAINER);
+        }
+        configureRelay();
     }
 
     /**
@@ -715,15 +743,13 @@ public class FederatedTestEnvironment {
      * failure.
      *
      * Toxiproxy cannot remove a latency toxic that holds data for a connection whose other end has closed meanwhile: it
-     * cannot write that data, retries every 5 seconds, and eventually answers 503. This happens with Stream Management,
-     * where the servers keep writing to (and resume over) the held connections. When removing a proxy's hold toxics fails,
-     * or takes longer than {@link #RELEASE_TIMEOUT}, the relay disables that proxy, which closes every connection through
-     * it and drops what it held, removes its toxics and enables it again: the failure then ends with dead connections.
-     * These calls go to the relay's API directly, with timeouts, and are retried for up to {@link #FALLBACK_TIMEOUT},
-     * since the relay answers them with errors (not always JSON) while the abandoned removal is still running; if that
-     * does not work, the whole relay is reset ({@link #RESET_TIMEOUT}). Warnings in the log say when this happened,
-     * with what the relay answered, and the last line says how long the release took. Either way, every proxy is left
-     * enabled and without toxics.
+     * cannot write that data, retries every 5 seconds, and meanwhile its whole API stops answering (even reading the
+     * proxies or a reset). This happens with Stream Management, where the servers keep writing to (and resume over) the
+     * held connections, and close them during a long failure. When removing the hold toxics fails, or takes longer than
+     * {@link #RELEASE_TIMEOUT}, the relay container is restarted and its proxies created again ({@link #restartRelay()}):
+     * every connection through it is closed and what it held is lost, so the failure ends with dead connections, a few
+     * seconds after the planned time. A warning in the log says when this happened, and the last line says how long the
+     * release took. Either way, every server-to-server proxy is left enabled and without toxics.
      *
      * @throws IOException if the relay cannot be configured, or is not left enabled without toxics
      */
@@ -755,8 +781,9 @@ public class FederatedTestEnvironment {
                         ? "it did not answer within " + RELEASE_TIMEOUT.toSeconds() + " s"
                         : String.valueOf(e.getCause());
                 logger.warn("The relay could not pass on what it held for {} ({}): it cannot flush data that its hold toxic "
-                        + "buffered for a connection whose other end has closed. Closing every connection through that proxy "
-                        + "instead, which drops what it held; the silent failure ends with dead connections.", name, reason);
+                        + "buffered for a connection whose other end has closed, and its API is wedged until it gives up. "
+                        + "Restarting the relay instead, which closes every connection through it and drops what it held; "
+                        + "the silent failure ends with dead connections.", name, reason);
                 stuck.add(name);
             } catch (final InterruptedException e) {
                 Thread.currentThread().interrupt();
@@ -764,72 +791,20 @@ public class FederatedTestEnvironment {
             }
         }
         if (!stuck.isEmpty()) {
-            final Instant fallbackDeadline = Instant.now().plus(FALLBACK_TIMEOUT);
-            boolean allReset = true;
-            for (final String name : stuck) {
-                allReset &= resetHeldProxy(name, fallbackDeadline);
+            try {
+                restartRelay();
+            } catch (final InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new IOException("Interrupted while restarting the relay", e);
             }
-            if (!allReset) {
-                resetRelay(Instant.now().plus(RESET_TIMEOUT));
-            }
+            logger.info("Restarted the relay and created its proxies again; it relays new connections as normal.");
         }
         final String unclean = uncleanServerToServerProxies();
         if (unclean != null) {
             throw new IOException("The relay was not left with every server-to-server proxy enabled and without toxics after the release: " + unclean);
         }
         logger.info("Released the relay, {} ms after the release began{}.", Duration.between(started, Instant.now()).toMillis(),
-                stuck.isEmpty() ? "" : " (closing the connections through " + stuck + ")");
-    }
-
-    /**
-     * Ends the hold on one proxy when removing its hold toxic failed, through the relay's API directly: disables the
-     * proxy, which closes every connection through it, removes what toxics are left, and enables the proxy again. A
-     * removal that was abandoned may still be running in the relay, which then answers other calls for that proxy with
-     * an error (not always JSON), so each step is retried until the deadline.
-     *
-     * @return whether the proxy was left enabled without toxics before the deadline
-     */
-    private static boolean resetHeldProxy(final String name, final Instant deadline) throws IOException {
-        final String path = "/proxies/" + name;
-        if (!retryRelayApi("disable " + name, deadline, () -> requireOk(callRelayApi("POST", path, "{\"enabled\":false}")))) {
-            return false;
-        }
-        logger.info("Disabled the relay's proxy {}, which closed every connection through it.", name);
-        final boolean toxicsRemoved = retryRelayApi("remove the toxics of " + name, deadline, () -> {
-            final RelayApiAnswer listed = callRelayApi("GET", path + "/toxics", null);
-            requireOk(listed);
-            final List<String> left = new ArrayList<>();
-            for (final JsonElement toxic : JsonParser.parseString(listed.body()).getAsJsonArray()) {
-                left.add(toxic.getAsJsonObject().get("name").getAsString());
-            }
-            for (final String toxic : left) {
-                final RelayApiAnswer removed = callRelayApi("DELETE", path + "/toxics/" + toxic, null);
-                if (removed.status() != 404) {
-                    requireOk(removed);
-                }
-            }
-            return true;
-        });
-        if (!toxicsRemoved) {
-            return false;
-        }
-        if (!retryRelayApi("enable " + name, deadline, () -> requireOk(callRelayApi("POST", path, "{\"enabled\":true}")))) {
-            return false;
-        }
-        logger.info("Removed the toxics of the relay's proxy {} and enabled it again; it relays new connections as normal.", name);
-        return true;
-    }
-
-    /**
-     * Resets the whole relay (POST /reset), which enables every proxy and removes every toxic, retrying until the
-     * deadline. The last resort of {@link #releaseRelayed()}.
-     */
-    private static void resetRelay(final Instant deadline) throws IOException {
-        logger.warn("Resetting the whole relay, as disabling and cleaning its proxies one by one did not work within {} s.", FALLBACK_TIMEOUT.toSeconds());
-        if (!retryRelayApi("reset the relay", deadline, () -> requireOk(callRelayApi("POST", "/reset", "{}")) && uncleanServerToServerProxies() == null)) {
-            throw new IOException("The relay could not be reset within " + RESET_TIMEOUT.toSeconds() + " s: " + uncleanServerToServerProxies());
-        }
-        logger.info("Reset the relay: every proxy is enabled and without toxics.");
+                stuck.isEmpty() ? "" : " (by restarting it, as " + stuck + " could not be released)");
     }
 
     /**
@@ -873,25 +848,6 @@ public class FederatedTestEnvironment {
     }
 
     /**
-     * Returns true when the relay's API answered with success, and otherwise throws an exception that carries what it
-     * answered, so that the retry logs it.
-     */
-    private static boolean requireOk(final RelayApiAnswer answer) throws IOException {
-        if (!answer.ok()) {
-            throw new IOException("the relay answered " + answer);
-        }
-        return true;
-    }
-
-    /**
-     * A step of the release that may fail while the relay is busy; true when it is done.
-     */
-    @FunctionalInterface
-    private interface RelayApiStep {
-        boolean attempt() throws IOException;
-    }
-
-    /**
      * Calls the relay's API directly, with connect and read timeouts, and returns what it answered, whatever the status
      * and format of the body.
      */
@@ -921,37 +877,6 @@ public class FederatedTestEnvironment {
             return new RelayApiAnswer(status, body);
         } finally {
             connection.disconnect();
-        }
-    }
-
-    /**
-     * Runs a step against the relay's API until it is done or the deadline passes, logging each failed attempt (an
-     * exception, or what the relay answered, is in the step's own log line when it returns false).
-     *
-     * @return whether the step was done before the deadline
-     */
-    private static boolean retryRelayApi(final String what, final Instant deadline, final RelayApiStep step) throws IOException {
-        int attempt = 0;
-        while (true) {
-            attempt++;
-            try {
-                if (step.attempt()) {
-                    return true;
-                }
-                logger.info("The relay did not yet {} (attempt {}).", what, attempt);
-            } catch (final IOException | RuntimeException e) {
-                logger.info("The relay did not yet {} (attempt {}): {}", what, attempt, e.toString());
-            }
-            if (Instant.now().plus(RESET_BACK_OFF).isAfter(deadline)) {
-                logger.warn("The relay did not {} before the deadline, after {} attempts.", what, attempt);
-                return false;
-            }
-            try {
-                Thread.sleep(RESET_BACK_OFF.toMillis());
-            } catch (final InterruptedException e) {
-                Thread.currentThread().interrupt();
-                throw new IOException("Interrupted while trying to " + what, e);
-            }
         }
     }
 
