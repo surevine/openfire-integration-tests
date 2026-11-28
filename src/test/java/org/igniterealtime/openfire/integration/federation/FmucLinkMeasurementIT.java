@@ -40,7 +40,7 @@ import static org.igniterealtime.openfire.integration.federation.FederatedTestEn
 public class FmucLinkMeasurementIT extends BaseFmucIT {
     private static final Logger logger = LoggerFactory.getLogger(FmucLinkMeasurementIT.class);
 
-    private static final String FMUC = "<fmuc xmlns='" + FakeFmucNode.FMUC_NAMESPACE + "' from='measure@" + XMPP2_DOMAIN + "/desk'/>";
+    private static final String FMUC = "<fmuc xmlns='" + FakeFmucNode.FMUC_NAMESPACE + "' from='measure@" + FakeFmucNode.REMOTE_USER_DOMAIN + "/desk'/>";
 
     // A domain that no DNS resolves (RFC 6761), with the name of a conference service.
     private static final String UNRESOLVABLE_SERVICE = "conference.unreachable.invalid";

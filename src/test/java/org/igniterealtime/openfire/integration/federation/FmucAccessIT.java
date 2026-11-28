@@ -342,7 +342,7 @@ public class FmucAccessIT extends BaseFmucIT {
     }
 
     private String nodeOccupantAddress() {
-        return "outsider@" + FMUC_PEER_COMPONENT_DOMAIN + "/fake";
+        return "outsider@" + FakeFmucNode.REMOTE_USER_DOMAIN + "/fake";
     }
 
     private static String describe(Optional<FakeFmucNode.JoinResponse> response) {

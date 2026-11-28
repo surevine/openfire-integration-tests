@@ -61,8 +61,8 @@ public class FmucJoiningNodeWireIT extends BaseFmucWireIT {
         connectNode();
         nodeRoom = "joined-" + shortId();
         nodeRoomAddress = node.room(nodeRoom);
-        benUser = "ben@" + node.domain() + "/desk";
-        cyUser = "cy@" + node.domain() + "/phone";
+        benUser = "ben@" + FakeFmucNode.REMOTE_USER_DOMAIN + "/desk";
+        cyUser = "cy@" + FakeFmucNode.REMOTE_USER_DOMAIN + "/phone";
         joined = node.playJoinedRoom(nodeRoom);
         CONSOLE_1.setRoomFederation(ROOM, true, nodeRoomAddress);
     }
@@ -321,7 +321,7 @@ public class FmucJoiningNodeWireIT extends BaseFmucWireIT {
         Assertions.assertTrue(joined.awaitJoinRequests(1, WIRE_TIMEOUT), "muc1 did not send a join request: " + received());
 
         for (int i = 0; i < 1001; i++) {
-            node.sendPresence(nodeRoom, ROOM, "guest-" + i, "guest-" + i + "@" + node.domain() + "/x", "participant", "none", "", null);
+            node.sendPresence(nodeRoom, ROOM, "guest-" + i, "guest-" + i + "@" + FakeFmucNode.REMOTE_USER_DOMAIN + "/x", "participant", "none", "", null);
         }
         completeAnswer("");
         Thread.sleep(QUIET.toMillis());
