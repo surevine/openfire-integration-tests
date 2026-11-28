@@ -128,6 +128,10 @@ What the classes test:
   the fake node joins `muc2`; in the second, `muc1` on the first server is given a room of the fake node to join, in
   the admin console, for the length of each test. They check the stanzas of the wire format, which a test that only
   compares what the users of two Openfire servers see cannot: two servers that are wrong in the same way would pass it.
+- `FmucPublishedXepPeerIT`: each side of Openfire against the fake FMUC node restricted to what the published XEP
+  shows (no first-join marker, no timestamps, no message identity, the legacy delay element, the joiner echoed, the
+  XEP's own end signals): that what Openfire sends such a peer is in the XEP's forms, and that what such a peer sends
+  is handled as the profile's table for such a peer says. It runs in the FMUC run.
 - `FmucAdminConsoleIT`: the Federation page of a room: the rooms that may join it, settings that it refuses, the state
   of each federation, and stopping one.
 - `FmucLinkMeasurementIT`: not a test of FMUC but a measurement of what Openfire returns for a stanza that it cannot
@@ -188,6 +192,41 @@ and has the relay forward a port on the host to the second server's component po
 environment does not publish. The methods that break the link between the servers leave that forwarding alone.
 
 The run writes its test reports and Openfire logs to `target/failsafe-reports/fmuc`.
+
+#### The convergence soak
+
+`./mvnw verify -Pfmuc-soak` runs the convergence soak of FMUC, and only that, in the Failsafe execution `fmuc-soak`, in
+the same environment as the FMUC run; `-Pfmuc` leaves it out. It writes to `target/failsafe-reports/fmuc-soak`.
+
+- `FmucConvergenceIT` (tag `fmuc-soak`): three users on each server (its administrator, who stays in the room as the
+  observer and changes the subject, and two users who come and go) take a series of random steps in muc2 and muc4:
+  join, leave, send a message, change status, change the subject; between them the link between the servers is cut
+  and restored, or held and released (a silent failure), for a few to twenty steps at a time. After each outage, each
+  observer sends a message and the series waits until the other has seen it; at most 15 messages are sent during an
+  outage, so that the 25 messages of a room's history can recover them. After the series it waits for quiet, and each
+  test checks one invariant: both rooms show the same occupants with the same status, and the same subject; each
+  observer saw every message once; no user was shown someone of the other room leaving who had not left; neither
+  server logged an ERROR line; both Federation pages show the federation as Federated.
+- `FmucConvergenceRestartIT` (tag `fmuc-soak-restarts`): the same series with a server stopped or killed and started
+  again (up to three times) in place of the link failing; its tests check that no client saw a message twice and that
+  every message of the side that stayed up reached the other, besides the occupants, the subject, the log and the
+  Federation pages. It runs only when asked for.
+
+The series is generated from a seed before its first step, and the seed is logged first, so a failure can be repeated:
+
+```bash
+./mvnw verify -Pfmuc-soak                                         # the fixed seed 20261128, 200 steps
+./mvnw verify -Pfmuc-soak -Dopenfire.it.fmuc.soak.seed=random     # a new seed, logged
+./mvnw verify -Pfmuc-soak -Dopenfire.it.fmuc.soak.seed=42 -Dopenfire.it.fmuc.soak.steps=50
+./mvnw verify -Pfmuc-soak -Dopenfire.it.fmuc.soak.groups=fmuc-soak-restarts   # the variant with restarts
+./mvnw verify -Pfmuc-soak -Dopenfire.it.fmuc.soak.groups="fmuc-soak | fmuc-soak-restarts"
+```
+
+A failure names the seed, the first step at which its check diverges with the steps around it, and the file beside
+the server logs that holds the whole step list with the time each step ran (`fmuc-soak-<class>-seed-<seed>.txt`). The
+rule tags and `-Dopenfire.it.fmuc.excluded` work as in the FMUC run. With `fmuc-stream-management` as well
+(`-Pfmuc-soak,fmuc-stream-management`) the soak runs with Stream Management on the server-to-server connections and
+writes to `target/failsafe-reports/fmuc-soak-stream-management`.
 
 ### Configuring Openfire Version
 
