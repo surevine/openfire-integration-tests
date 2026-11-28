@@ -749,6 +749,7 @@ public class FmucJoinedNodeWireIT extends BaseFmucWireIT {
     @Tag("fmuc-R56")
     @Tag("fmuc-R57")
     @Tag("fmuc-R48")
+    @Tag("fmuc-without-hold-and-repeat")
     void unansweredProbeInterruptsTheFederationWithoutVisibleChange() throws Exception {
         joinAsNode();
         final int presencesBefore = member.presences.size();
@@ -781,6 +782,7 @@ public class FmucJoinedNodeWireIT extends BaseFmucWireIT {
     @Tag("fmuc-R35")
     @Tag("fmuc-R36")
     @Tag("fmuc-needs-R56")
+    @Tag("fmuc-without-hold-and-repeat")
     void interruptedNodeThatJoinsAgainIsSentWhatItAsksForAndSeenWithoutChange() throws Exception {
         joinAsNode();
         final int presencesBefore = member.presences.size();
@@ -880,7 +882,7 @@ public class FmucJoinedNodeWireIT extends BaseFmucWireIT {
     @Tag("fmuc-R75")
     @Tag("fmuc-hold-and-repeat")
     void withHoldAndRepeatAShortFailureIsRepairedByRepeatingWhatWasHeld() throws Exception {
-        undo.add(() -> CONSOLE_1.setSystemProperty(HOLD_AND_REPEAT_PROPERTY, "false"));
+        undo.add(() -> CONSOLE_1.setSystemProperty(HOLD_AND_REPEAT_PROPERTY, HOLD_AND_REPEAT_OF_THE_RUN));
         CONSOLE_1.setSystemProperty(HOLD_AND_REPEAT_PROPERTY, "true");
         joinAsNode();
         final int presencesBefore = member.presences.size();

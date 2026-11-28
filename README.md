@@ -146,7 +146,9 @@ Each FMUC test names the rules that it proves of the FMUC profile of Openfire (t
 - `fmuc-needs-R<n>`: the test cannot pass until rule R<n> is implemented as well;
 - `fmuc-baseline-R<n>`: the test is about rule R<n> and passes on Openfire as it is, so it is never left out;
 - `fmuc-hold-and-repeat`: the test switches on the layer of rules R73 to R75
-  (`xmpp.muc.room.fmuc.link.hold-and-repeat`) for itself.
+  (`xmpp.muc.room.fmuc.link.hold-and-repeat`) for itself, and sets it back to what the run started with;
+- `fmuc-without-hold-and-repeat`: the test proves a base rule in a way that the layer of rules R73 to R75 deliberately
+  changes (a join, or an end notice, after a failure), so the run with the layer on leaves it out.
 
 A run can leave out the tests of rules that are not implemented yet, with a JUnit tag expression:
 `./mvnw verify -Pfmuc -Dopenfire.it.fmuc.excluded="fmuc-R17 | fmuc-needs-R17 | fmuc-hold-and-repeat"`. By default
@@ -172,6 +174,18 @@ not show: the state of a federation, or whether a server holds the same nickname
 the server-to-server connections (the overlay `stream-management.sql`), and writes to
 `target/failsafe-reports/fmuc-stream-management`. It shows what resumption changes for FMUC, and is not part of the
 FMUC run.
+
+`./mvnw verify -Pfmuc,fmuc-hold-and-repeat` runs the same tests with the hold-and-repeat layer of FMUC (rules R73 to
+R75) switched on for both servers from the start (the overlay `fmuc-hold-and-repeat.sql`, which sets
+`xmpp.muc.room.fmuc.link.hold-and-repeat` to true), and writes to `target/failsafe-reports/fmuc-hold-and-repeat`. It
+leaves out the tests tagged `fmuc-without-hold-and-repeat`: `FmucJoiningNodeWireIT`'s
+`unansweredProbeIsRepairedByAJoinThatOccupantsDoNotSee` and `FmucJoinedNodeWireIT`'s
+`unansweredProbeInterruptsTheFederationWithoutVisibleChange` and
+`interruptedNodeThatJoinsAgainIsSentWhatItAsksForAndSeenWithoutChange`, which need a failure to interrupt the federation
+at once (R56), where the layer first makes the link Unconfirmed and repairs it by repeating what it held (R74, R75).
+The restart classes expect the survivor's Federation page to show Unconfirmed rather than Waiting or Interrupted. Every
+other test, including `FmucResilienceIT`, is expected to pass unchanged. With `fmuc-stream-management` as well, this
+profile's directory is used, unless `-Dopenfire.it.fmuc.reports=<name>` names another.
 
 The FMUC run also installs the [Monitoring plugin](https://github.com/igniterealtime/openfire-monitoring-plugin) on
 both servers, as it provides Message Archive Management ([XEP-0313](https://xmpp.org/extensions/xep-0313.html)) on MUC
@@ -226,7 +240,9 @@ A failure names the seed, the first step at which its check diverges with the st
 the server logs that holds the whole step list with the time each step ran (`fmuc-soak-<class>-seed-<seed>.txt`). The
 rule tags and `-Dopenfire.it.fmuc.excluded` work as in the FMUC run. With `fmuc-stream-management` as well
 (`-Pfmuc-soak,fmuc-stream-management`) the soak runs with Stream Management on the server-to-server connections and
-writes to `target/failsafe-reports/fmuc-soak-stream-management`.
+writes to `target/failsafe-reports/fmuc-soak-stream-management`. With `fmuc-hold-and-repeat` as well
+(`-Pfmuc-soak,fmuc-hold-and-repeat`) the soak runs with the hold-and-repeat layer switched on for both servers and
+writes to `target/failsafe-reports/fmuc-soak-hold-and-repeat`.
 
 ### Configuring Openfire Version
 
