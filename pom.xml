@@ -333,7 +333,9 @@
                                 </goals>
                                 <configuration>
                                     <groups>fmuc</groups>
-                                    <excludedGroups>(${openfire.it.fmuc.excluded}) | ${openfire.it.fmuc.diagnostics}</excludedGroups>
+                                    <!-- The convergence soak (tags fmuc-soak and fmuc-soak-restarts) runs only in the
+                                         profile fmuc-soak. -->
+                                    <excludedGroups>(${openfire.it.fmuc.excluded}) | ${openfire.it.fmuc.diagnostics} | fmuc-soak | fmuc-soak-restarts</excludedGroups>
                                     <systemPropertyVariables>
                                         <openfire.it.s2s-authentication>dialback</openfire.it.s2s-authentication>
                                         <!-- The servers reach each other through the relay, so that the FMUC tests can
@@ -354,14 +356,116 @@
                 </plugins>
             </build>
         </profile>
+        <!-- The convergence soak of FMUC: ./mvnw verify -Pfmuc-soak runs FmucConvergenceIT (tag fmuc-soak), and only
+             that, in an execution of its own, in the same environment as the profile fmuc (FMUC on, muc2 joining muc4,
+             dialback, the relay, the Monitoring plugin). It takes several minutes, so -Pfmuc leaves it out. The series
+             is seeded: -Dopenfire.it.fmuc.soak.seed=<number> (or "random"), and -Dopenfire.it.fmuc.soak.steps=<n>. The
+             variant that restarts a server (FmucConvergenceRestartIT, tag fmuc-soak-restarts) runs only when asked for:
+             -Dopenfire.it.fmuc.soak.groups=fmuc-soak-restarts, or "fmuc-soak | fmuc-soak-restarts" for both. It can be
+             combined with fmuc-stream-management, and with fmuc (both executions then run). -->
+        <profile>
+            <id>fmuc-soak</id>
+            <properties>
+                <openfire.it.fmuc.stream-management>false</openfire.it.fmuc.stream-management>
+                <openfire.it.fmuc.soak.reports>fmuc-soak</openfire.it.fmuc.soak.reports>
+                <openfire.it.fmuc.soak.groups>fmuc-soak</openfire.it.fmuc.soak.groups>
+                <openfire.it.fmuc.soak.seed>20261128</openfire.it.fmuc.soak.seed>
+                <openfire.it.fmuc.soak.steps>200</openfire.it.fmuc.soak.steps>
+                <monitoring-plugin.version>2.8.0</monitoring-plugin.version>
+                <openfire.it.fmuc.plugin-directory>${project.build.directory}/fmuc-plugins</openfire.it.fmuc.plugin-directory>
+                <openfire.it.fmuc.excluded>fmuc-excludes-nothing</openfire.it.fmuc.excluded>
+                <openfire.it.fmuc.diagnostics>fmuc-diagnostic</openfire.it.fmuc.diagnostics>
+            </properties>
+            <build>
+                <plugins>
+                    <!-- The same copy of the Monitoring plugin as the profile fmuc (merged with it by id when both are active). -->
+                    <plugin>
+                        <groupId>org.apache.maven.plugins</groupId>
+                        <artifactId>maven-dependency-plugin</artifactId>
+                        <version>3.6.1</version>
+                        <executions>
+                            <execution>
+                                <id>fmuc-plugins</id>
+                                <phase>pre-integration-test</phase>
+                                <goals>
+                                    <goal>copy</goal>
+                                </goals>
+                                <configuration>
+                                    <artifactItems>
+                                        <artifactItem>
+                                            <groupId>org.igniterealtime.openfire.plugins</groupId>
+                                            <artifactId>monitoring</artifactId>
+                                            <version>${monitoring-plugin.version}</version>
+                                            <classifier>openfire-plugin-assembly</classifier>
+                                            <type>jar</type>
+                                            <destFileName>monitoring.jar</destFileName>
+                                        </artifactItem>
+                                    </artifactItems>
+                                    <outputDirectory>${openfire.it.fmuc.plugin-directory}</outputDirectory>
+                                </configuration>
+                            </execution>
+                        </executions>
+                    </plugin>
+                    <plugin>
+                        <groupId>org.apache.maven.plugins</groupId>
+                        <artifactId>maven-failsafe-plugin</artifactId>
+                        <executions>
+                            <execution>
+                                <id>dialback</id>
+                                <configuration>
+                                    <skipITs>true</skipITs>
+                                </configuration>
+                            </execution>
+                            <execution>
+                                <id>sasl-external</id>
+                                <configuration>
+                                    <skipITs>true</skipITs>
+                                </configuration>
+                            </execution>
+                            <execution>
+                                <id>stream-management</id>
+                                <configuration>
+                                    <skipITs>true</skipITs>
+                                </configuration>
+                            </execution>
+                            <execution>
+                                <id>fmuc-soak</id>
+                                <goals>
+                                    <goal>integration-test</goal>
+                                    <goal>verify</goal>
+                                </goals>
+                                <configuration>
+                                    <groups>${openfire.it.fmuc.soak.groups}</groups>
+                                    <excludedGroups>(${openfire.it.fmuc.excluded}) | ${openfire.it.fmuc.diagnostics}</excludedGroups>
+                                    <systemPropertyVariables>
+                                        <openfire.it.s2s-authentication>dialback</openfire.it.s2s-authentication>
+                                        <openfire.it.s2s-relay>true</openfire.it.s2s-relay>
+                                        <openfire.it.stream-management>${openfire.it.fmuc.stream-management}</openfire.it.stream-management>
+                                        <openfire.it.fmuc>true</openfire.it.fmuc>
+                                        <openfire.it.fmuc.plugin-directory>${openfire.it.fmuc.plugin-directory}</openfire.it.fmuc.plugin-directory>
+                                        <openfire.it.fmuc.soak.seed>${openfire.it.fmuc.soak.seed}</openfire.it.fmuc.soak.seed>
+                                        <openfire.it.fmuc.soak.steps>${openfire.it.fmuc.soak.steps}</openfire.it.fmuc.soak.steps>
+                                        <openfire.it.log-directory>${project.build.directory}/failsafe-reports/${openfire.it.fmuc.soak.reports}</openfire.it.log-directory>
+                                    </systemPropertyVariables>
+                                    <reportsDirectory>${project.build.directory}/failsafe-reports/${openfire.it.fmuc.soak.reports}</reportsDirectory>
+                                    <summaryFile>${project.build.directory}/failsafe-reports/${openfire.it.fmuc.soak.reports}/failsafe-summary.xml</summaryFile>
+                                </configuration>
+                            </execution>
+                        </executions>
+                    </plugin>
+                </plugins>
+            </build>
+        </profile>
         <!-- The FMUC tests with Stream Management (XEP-0198) and resumption on the server-to-server connections:
              ./mvnw verify -Pfmuc,fmuc-stream-management. Used together with the profile fmuc, whose execution it
-             configures; it writes its reports and logs to a directory of its own. -->
+             configures; it writes its reports and logs to a directory of its own. With fmuc-soak instead
+             (-Pfmuc-soak,fmuc-stream-management) it runs the soak with Stream Management. -->
         <profile>
             <id>fmuc-stream-management</id>
             <properties>
                 <openfire.it.fmuc.stream-management>true</openfire.it.fmuc.stream-management>
                 <openfire.it.fmuc.reports>fmuc-stream-management</openfire.it.fmuc.reports>
+                <openfire.it.fmuc.soak.reports>fmuc-soak-stream-management</openfire.it.fmuc.soak.reports>
             </properties>
         </profile>
     </profiles>
