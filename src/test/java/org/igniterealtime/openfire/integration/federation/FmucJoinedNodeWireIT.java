@@ -757,12 +757,14 @@ public class FmucJoinedNodeWireIT extends BaseFmucWireIT {
         member.room.sendMessage(prefix + "before-the-failure");
         Assertions.assertTrue(awaitFrom(FEDERATED_ROOM_1, FakeFmucNode::isPing, CONFIRM_DELAY.plus(WIRE_TIMEOUT)).isPresent(), "No probe followed the message, so the test could not show anything: " + received());
 
-        Thread.sleep(PROBE_TIMEOUT.plusSeconds(4).toMillis());
+        // The probe times out about the probe timeout after it was seen; what follows is watched within the link timeout
+        // of that failure, while the node's occupants must stay listed.
+        Thread.sleep(PROBE_TIMEOUT.plusSeconds(2).toMillis());
         node.forgetReceived();
         final String during = prefix + "said-while-interrupted";
         member.room.sendMessage(during);
         Assertions.assertTrue(member.awaitBody(during, DELIVERY_TIMEOUT).isPresent(), "The member did not see their own message, so the test could not show anything.");
-        Thread.sleep(QUIET.toMillis());
+        Thread.sleep(WITHIN_THE_GRACE.toMillis());
         final List<Stanza> sentWhileInterrupted = node.receivedFrom(FEDERATED_ROOM_1, NODE_ROOM);
         final boolean stillListed = member.seesOccupant(nodeNickname);
         final boolean sawLeave = sawLeaveSince(member, nodeNickname, presencesBefore);
@@ -771,7 +773,7 @@ public class FmucJoinedNodeWireIT extends BaseFmucWireIT {
 
         Assertions.assertAll(
                 () -> Assertions.assertTrue(sentWhileInterrupted.isEmpty(), "After a probe went unanswered for the probe timeout, the node sends the peer nothing more: " + FakeFmucNode.describe(sentWhileInterrupted)),
-                () -> Assertions.assertTrue(stillListed && !sawLeave, "The occupants known through the peer stay in the room: the member sees no change."),
+                () -> Assertions.assertTrue(stillListed && !sawLeave, "Within the link timeout of the failure, the occupants known through the peer stay in the room: the member sees no change."),
                 () -> Assertions.assertTrue(member.errors.isEmpty(), "Occupants receive no error while a federation is interrupted: " + member.describeErrors()),
                 () -> Assertions.assertTrue(notice.isPresent(), "A joined node answers what an interrupted node sends with an end notice, so that it joins again: " + received()),
                 () -> Assertions.assertEquals(0, timesReceived(member, prefix + "from-the-interrupted-node"), "The stanza of the interrupted node is not processed."));
@@ -789,7 +791,8 @@ public class FmucJoinedNodeWireIT extends BaseFmucWireIT {
         node.answerPings(FakeFmucNode.PingAnswer.NONE);
         member.room.sendMessage(prefix + "before-the-failure");
         Assertions.assertTrue(awaitFrom(FEDERATED_ROOM_1, FakeFmucNode::isPing, CONFIRM_DELAY.plus(WIRE_TIMEOUT)).isPresent(), "No probe followed the message, so the test could not show anything: " + received());
-        Thread.sleep(PROBE_TIMEOUT.plusSeconds(4).toMillis());
+        // The node joins again soon after the failure, within its link timeout.
+        Thread.sleep(PROBE_TIMEOUT.plusSeconds(2).toMillis());
         final Instant interrupted = Instant.now();
         final String during = prefix + "said-while-interrupted";
         member.room.sendMessage(during);
@@ -807,6 +810,9 @@ public class FmucJoinedNodeWireIT extends BaseFmucWireIT {
         node.sendMessagesToBareAddress(true);
         node.sendDelayed(NODE_ROOM, FEDERATED_ROOM_1, nodeNickname, nodeUser, "missed-1", missed, UUID.randomUUID().toString(), interrupted.plusSeconds(1));
         final Optional<Message> delivered = member.awaitBody(missed, DELIVERY_TIMEOUT);
+        // By now the link timeout has passed since the failure: an occupant kept by mistake only for the grace would
+        // have been shown leaving.
+        Thread.sleep(LINK_TIMEOUT.toMillis());
 
         Assertions.assertTrue(response.isPresent() && !response.get().isRejected(), "A join request with the marker from an interrupted node is answered: " + received());
         Assertions.assertAll(
@@ -820,19 +826,17 @@ public class FmucJoinedNodeWireIT extends BaseFmucWireIT {
     @Tag("fmuc-R59")
     @Tag("fmuc-R61")
     void occupantsOfANodeThatStaysAwayAreRemovedWithStatus333WhenTheLinkTimeoutHasPassed() throws Exception {
-        undo.add(() -> CONSOLE_1.setSystemProperty(LINK_TIMEOUT_PROPERTY, DEFAULT_LINK_TIMEOUT_SECONDS));
-        CONSOLE_1.setSystemProperty(LINK_TIMEOUT_PROPERTY, "15");
         joinAsNode();
         node.answerPings(FakeFmucNode.PingAnswer.NONE);
         member.room.sendMessage(prefix + "before-the-failure");
         Assertions.assertTrue(awaitFrom(FEDERATED_ROOM_1, FakeFmucNode::isPing, CONFIRM_DELAY.plus(WIRE_TIMEOUT)).isPresent(), "No probe followed the message, so the test could not show anything: " + received());
         node.forgetReceived();
 
-        final boolean removed = member.awaitOccupant(nodeNickname, false, PROBE_TIMEOUT.plusSeconds(15).plus(WIRE_TIMEOUT));
+        final boolean removed = member.awaitOccupant(nodeNickname, false, PROBE_TIMEOUT.plus(LINK_TIMEOUT).plus(WIRE_TIMEOUT));
         announced.clear();
 
         Assertions.assertAll(
-                () -> Assertions.assertTrue(removed, "When the link timeout (lowered to 15 seconds) has passed since the failure without a join, the occupants known through the peer are removed."),
+                () -> Assertions.assertTrue(removed, "When the link timeout (" + LINK_TIMEOUT.toSeconds() + " seconds, its default) has passed since the failure without a join, the occupants known through the peer are removed."),
                 () -> Assertions.assertTrue(sawLeaveWithStatus(member, nodeNickname, 333), "They are shown as leaving with status code 333. Presences seen: " + member.describePresencesOf(nodeNickname)),
                 () -> Assertions.assertTrue(receivedFrom(FEDERATED_ROOM_1, FakeFmucNode::isEndNotice).isEmpty(), "No end notice is sent because of a failure: " + received()));
     }
@@ -889,20 +893,25 @@ public class FmucJoinedNodeWireIT extends BaseFmucWireIT {
         node.answerPings(FakeFmucNode.PingAnswer.NONE);
         member.room.sendMessage(prefix + "before-the-failure");
         Assertions.assertTrue(awaitFrom(FEDERATED_ROOM_1, FakeFmucNode::isPing, CONFIRM_DELAY.plus(WIRE_TIMEOUT)).isPresent(), "No probe followed the message, so the test could not show anything: " + received());
-        Thread.sleep(PROBE_TIMEOUT.plusSeconds(3).toMillis());
+
+        // The probe times out, and the link becomes Unconfirmed. It is probed again after the initial retry interval and
+        // then after twice that, so the node must answer the second of those probes for the link to recover within the
+        // link timeout (R74): it starts to answer once the first has gone unanswered.
+        Thread.sleep(PROBE_TIMEOUT.plusSeconds(1).toMillis());
         node.forgetReceived();
         final String held = prefix + "held-while-unconfirmed";
         member.room.sendMessage(held);
-        Thread.sleep(QUIET.toMillis());
+        Thread.sleep(RETRY_INITIAL.plusSeconds(1).toMillis());
         final boolean sentWhileUnconfirmed = !receivedFrom(FEDERATED_ROOM_1, stanza -> isGroupchatWithBody(stanza, held)).isEmpty();
 
         node.answerPings(FakeFmucNode.PingAnswer.RESULT);
-        final Optional<Stanza> repeated = awaitFrom(FEDERATED_ROOM_1, stanza -> isGroupchatWithBody(stanza, held), Duration.ofSeconds(30));
+        final Optional<Stanza> repeated = awaitFrom(FEDERATED_ROOM_1, stanza -> isGroupchatWithBody(stanza, held), LINK_TIMEOUT.plus(WIRE_TIMEOUT));
+        Thread.sleep(LINK_TIMEOUT.toMillis());
 
         Assertions.assertAll(
                 () -> Assertions.assertFalse(sentWhileUnconfirmed, "While the link is Unconfirmed the node sends nothing but probes, and holds new stanzas."),
                 () -> Assertions.assertTrue(repeated.isPresent(), "When a probe is answered while the link is Unconfirmed, the held stanzas are sent: " + received()),
                 () -> Assertions.assertTrue(receivedFrom(FEDERATED_ROOM_1, FakeFmucNode::isEndNotice).isEmpty(), "The federation is not ended: " + received()),
-                () -> Assertions.assertTrue(member.seesOccupant(nodeNickname) && !sawLeaveSince(member, nodeNickname, presencesBefore), "Occupants see no change."));
+                () -> Assertions.assertTrue(member.seesOccupant(nodeNickname) && !sawLeaveSince(member, nodeNickname, presencesBefore), "Occupants see no change, also after the link timeout has passed since the failure."));
     }
 }

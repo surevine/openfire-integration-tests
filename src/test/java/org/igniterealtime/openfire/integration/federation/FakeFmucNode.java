@@ -521,11 +521,31 @@ public class FakeFmucNode implements AutoCloseable {
             return true;
         }
 
+        /**
+         * From now on the room accepts every join request, and it answers now the latest one that it received, which it
+         * may have left unanswered while it was silent.
+         */
+        public JoinedRoom acceptAndAnswerLatest() throws IOException {
+            accept();
+            final Presence latest;
+            synchronized (joinRequests) {
+                latest = joinRequests.isEmpty() ? null : joinRequests.get(joinRequests.size() - 1);
+            }
+            if (latest != null) {
+                respond(latest);
+            }
+            return this;
+        }
+
         private void answer(final Presence request) throws IOException {
             joinRequests.add(request);
             if (silent) {
                 return;
             }
+            respond(request);
+        }
+
+        private void respond(final Presence request) throws IOException {
             final String joiningRoom = request.getFrom().asBareJid().toString();
             if (refusal != null) {
                 sendRefusal(name, joiningRoom, refusal);

@@ -612,19 +612,21 @@ public class FmucJoiningNodeWireIT extends BaseFmucWireIT {
         final String unconfirmed = prefix + "sent-but-never-confirmed";
         ada.room.sendMessage(unconfirmed);
         Assertions.assertTrue(awaitFrom(ROOM, FakeFmucNode::isPing, CONFIRM_DELAY.plus(WIRE_TIMEOUT)).isPresent(), "No probe followed the message, so the test could not show anything: " + received());
-        Thread.sleep(PROBE_TIMEOUT.plusSeconds(1).toMillis());
+
+        // The room finds out when the probe timeout passes, and asks to join again after the retry interval; the node
+        // holds that request unanswered for now.
+        final boolean again = joined.awaitJoinRequests(2, PROBE_TIMEOUT.plus(RETRY_INITIAL).plus(WIRE_TIMEOUT));
         node.forgetReceived();
         final String during = prefix + "said-while-interrupted";
         ada.room.sendMessage(during);
 
-        // The repair: the room asks to join again; the node, which did not answer while the link was down, answers again,
-        // with the same occupant as before.
-        final boolean again = joined.awaitJoinRequests(2, PROBE_TIMEOUT.plus(JOIN_TIMEOUT).plus(WIRE_TIMEOUT));
+        // The repair: the node answers that request, with the same occupant as before, within the link timeout of the
+        // failure (which came about the retry interval before the request).
         node.answerPings(FakeFmucNode.PingAnswer.RESULT);
-        joined.accept();
-        final Duration rejoin = JOIN_TIMEOUT.multipliedBy(2).plus(Duration.ofSeconds(20)).plus(WIRE_TIMEOUT);
-        final Optional<Stanza> resentUnconfirmed = awaitFrom(ROOM, stanza -> isGroupchatWithBody(stanza, unconfirmed), rejoin);
+        joined.acceptAndAnswerLatest();
+        final Optional<Stanza> resentUnconfirmed = awaitFrom(ROOM, stanza -> isGroupchatWithBody(stanza, unconfirmed), WIRE_TIMEOUT);
         final Optional<Stanza> resentDuring = awaitFrom(ROOM, stanza -> isGroupchatWithBody(stanza, during), WIRE_TIMEOUT);
+        Thread.sleep(LINK_TIMEOUT.toMillis());
 
         Assertions.assertTrue(again, "A probe that is not answered within the probe timeout is a failure, after which a joining node joins again: " + received());
         final String since = FakeFmucNode.attributeOf(request(1), "history", "since");
@@ -644,20 +646,18 @@ public class FmucJoiningNodeWireIT extends BaseFmucWireIT {
     @Tag("fmuc-R59")
     @Tag("fmuc-R61")
     void occupantsOfAJoinedRoomThatStaysAwayAreRemovedWithStatus333WhenTheLinkTimeoutHasPassed() throws Exception {
-        undo.add(() -> CONSOLE_1.setSystemProperty(LINK_TIMEOUT_PROPERTY, DEFAULT_LINK_TIMEOUT_SECONDS));
-        CONSOLE_1.setSystemProperty(LINK_TIMEOUT_PROPERTY, "15");
         final Occupant ada = federateWithJoinedRoom();
         node.answerPings(FakeFmucNode.PingAnswer.NONE);
         joined.silent();
         ada.room.sendMessage(prefix + "before-the-failure");
         Assertions.assertTrue(awaitFrom(ROOM, FakeFmucNode::isPing, CONFIRM_DELAY.plus(WIRE_TIMEOUT)).isPresent(), "No probe followed the message, so the test could not show anything: " + received());
 
-        final boolean removed = ada.awaitOccupant(BEN, false, PROBE_TIMEOUT.plusSeconds(15).plus(WIRE_TIMEOUT));
+        final boolean removed = ada.awaitOccupant(BEN, false, PROBE_TIMEOUT.plus(LINK_TIMEOUT).plus(WIRE_TIMEOUT));
         final int requestsAtLoss = joined.joinRequests().size();
         final boolean goesOnRetrying = joined.awaitJoinRequests(requestsAtLoss + 1, JOIN_TIMEOUT.plus(Duration.ofSeconds(10)).plus(WIRE_TIMEOUT));
 
         Assertions.assertAll(
-                () -> Assertions.assertTrue(removed, "When the link timeout (lowered to 15 seconds) has passed since the failure without a join completing, the occupants known through the peer are removed."),
+                () -> Assertions.assertTrue(removed, "When the link timeout (" + LINK_TIMEOUT.toSeconds() + " seconds, its default) has passed since the failure without a join completing, the occupants known through the peer are removed."),
                 () -> Assertions.assertTrue(sawLeaveWithStatus(ada, BEN, 333), "They are shown as leaving with status code 333. Presences seen: " + ada.describePresencesOf(BEN)),
                 () -> Assertions.assertTrue(goesOnRetrying, "A joining node goes on retrying after the loss."),
                 () -> Assertions.assertTrue(ada.room.isJoined(), "Its own user stays in the room."));
@@ -687,21 +687,28 @@ public class FmucJoiningNodeWireIT extends BaseFmucWireIT {
         final Occupant ada = federateWithJoinedRoom();
         node.answerPings(FakeFmucNode.PingAnswer.NONE);
         ada.room.sendMessage(prefix + "before-the-failure");
-        Assertions.assertTrue(awaitFrom(ROOM, FakeFmucNode::isPing, CONFIRM_DELAY.plus(WIRE_TIMEOUT)).isPresent(), "No probe followed the message, so the test could not show anything: " + received());
-        Thread.sleep(PROBE_TIMEOUT.plusSeconds(3).toMillis());
+        final Optional<Stanza> unanswered = awaitFrom(ROOM, FakeFmucNode::isPing, CONFIRM_DELAY.plus(WIRE_TIMEOUT));
+        Assertions.assertTrue(unanswered.isPresent(), "No probe followed the message, so the test could not show anything: " + received());
+        final int presencesBefore = ada.presences.size();
+
+        // The probe times out, and the link becomes Unconfirmed. It is probed again after the initial retry interval and
+        // then after twice that, so the node must answer the second of those probes for the link to recover within the
+        // link timeout (R74): it starts to answer once the first has gone unanswered.
+        Thread.sleep(PROBE_TIMEOUT.plusSeconds(1).toMillis());
         node.forgetReceived();
         final String held = prefix + "held-while-unconfirmed";
         ada.room.sendMessage(held);
-        Thread.sleep(QUIET.toMillis());
+        Thread.sleep(RETRY_INITIAL.plusSeconds(1).toMillis());
         final boolean sentWhileUnconfirmed = !receivedFrom(ROOM, stanza -> isGroupchatWithBody(stanza, held)).isEmpty();
 
         node.answerPings(FakeFmucNode.PingAnswer.RESULT);
-        final Optional<Stanza> repeated = awaitFrom(ROOM, stanza -> isGroupchatWithBody(stanza, held), Duration.ofSeconds(30));
+        final Optional<Stanza> repeated = awaitFrom(ROOM, stanza -> isGroupchatWithBody(stanza, held), LINK_TIMEOUT.plus(WIRE_TIMEOUT));
+        Thread.sleep(LINK_TIMEOUT.toMillis());
 
         Assertions.assertAll(
                 () -> Assertions.assertFalse(sentWhileUnconfirmed, "While the link is Unconfirmed the node sends nothing but probes, and holds new stanzas."),
                 () -> Assertions.assertTrue(repeated.isPresent(), "When a probe is answered while the link is Unconfirmed, the held stanzas are sent: " + received()),
                 () -> Assertions.assertEquals(1, joined.joinRequests().size(), "No join takes place."),
-                () -> Assertions.assertTrue(ada.seesOccupant(BEN), "Occupants see no change."));
+                () -> Assertions.assertTrue(ada.seesOccupant(BEN) && !sawLeaveSince(ada, BEN, presencesBefore), "Occupants see no change, also after the link timeout has passed since the failure."));
     }
 }
