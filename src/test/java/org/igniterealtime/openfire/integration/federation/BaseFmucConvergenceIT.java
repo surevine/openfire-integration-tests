@@ -97,8 +97,15 @@ public abstract class BaseFmucConvergenceIT extends BaseFmucIT {
 
     // How long a recovery step waits for each observer's message to reach the other observer. A failure is seen within
     // the probe timeout of 10 seconds, a failed join is retried within 10, so a federation is normally re-established
-    // within half a minute; this is still within the link timeout of two minutes.
+    // within half a minute.
     private static final Duration RECOVERY_TIMEOUT = Duration.ofSeconds(90);
+
+    // The link timeout, which fmuc.sql leaves at its default of 10 seconds: once it has passed since a failure, the
+    // occupants of the other room are rightly shown leaving, and shown again when the federation is re-established
+    // (R57, R59, R61). A failure is seen no sooner than the fault that causes it, so a leave that is right comes no
+    // sooner than this after the fault started; the allowance covers the second at which deadlines are acted on.
+    private static final Duration LINK_TIMEOUT = Duration.ofSeconds(10);
+    private static final Duration LEAVE_ALLOWANCE = Duration.ofSeconds(2);
 
     // How long the end of the series waits for both observers to show the same occupants, with the same status, and the
     // same subject, as the model: the time for the last presences to cross, and for removals by difference (R15) that
@@ -324,6 +331,16 @@ public abstract class BaseFmucConvergenceIT extends BaseFmucIT {
     }
 
     /**
+     * A fault that kept the servers apart: when it started (the link was cut or held, or a server went down) and when
+     * it ended (the link was restored or released, or the server was started again).
+     */
+    protected record Outage(Instant start, Instant end) {
+        Duration length() {
+            return Duration.between(start, end);
+        }
+    }
+
+    /**
      * The problems that a check found, and the first step at which it diverged (-1 for none).
      */
     protected record Check(List<String> problems, int firstStep) {
@@ -350,7 +367,7 @@ public abstract class BaseFmucConvergenceIT extends BaseFmucIT {
     private final Map<Participant, Integer> joins = new HashMap<>();
     private final Map<String, List<Integer>> stepsByNickname = new HashMap<>();
     private final Map<Side, List<String>> errorLinesBefore = new HashMap<>();
-    private final List<Duration> outages = new ArrayList<>();
+    private final List<Outage> outages = new ArrayList<>();
     private Instant outageStarted;
     private Kind faultInPlace;
     private Path stepFile;
@@ -618,7 +635,7 @@ public abstract class BaseFmucConvergenceIT extends BaseFmucIT {
                 }
                 case RESTORE, RELEASE -> {
                     endFault();
-                    step.outcome = "the link is back after " + outages.get(outages.size() - 1).toSeconds() + " s";
+                    step.outcome = "the link is back after " + outages.get(outages.size() - 1).length().toSeconds() + " s";
                 }
                 case DOWN -> {
                     outageStarted = Instant.now();
@@ -637,9 +654,9 @@ public abstract class BaseFmucConvergenceIT extends BaseFmucIT {
                 }
                 case UP -> {
                     startServer(step.side.domain);
-                    outages.add(Duration.between(outageStarted, Instant.now()));
+                    outages.add(new Outage(outageStarted, Instant.now()));
                     outageStarted = null;
-                    step.outcome = "up after " + outages.get(outages.size() - 1).toSeconds() + " s";
+                    step.outcome = "up after " + outages.get(outages.size() - 1).length().toSeconds() + " s";
                 }
                 case RECOVER -> runRecover(step);
             }
@@ -677,7 +694,7 @@ public abstract class BaseFmucConvergenceIT extends BaseFmucIT {
             releaseRelayed();
         }
         faultInPlace = null;
-        outages.add(Duration.between(outageStarted, Instant.now()));
+        outages.add(new Outage(outageStarted, Instant.now()));
         outageStarted = null;
     }
 
@@ -944,10 +961,14 @@ public abstract class BaseFmucConvergenceIT extends BaseFmucIT {
     }
 
     /**
-     * No client was shown an occupant of the other room leaving who had not left (the first variant, in which every
-     * outage is shorter than the link timeout).
+     * No client was shown an occupant of the other room leaving wrongly. A leave of an occupant who had not left is
+     * right only when an outage made it so: it came at least the link timeout after an outage started, and no later
+     * than the end of the recovery step after that outage, by which the federation was re-established (R57, R59, R61);
+     * and, if the occupant was still in their room when that recovery step ended, the client was shown them return
+     * afterwards (R61). Any other such leave is wrong: one during an outage too short for it, one outside any outage,
+     * or one that was never followed by a return once the other side was back.
      */
-    protected Check noFalseLeavesCheck() {
+    protected Check noWrongLeavesCheck() {
         final Map<String, Client> byNickname = new HashMap<>();
         for (final Client client : List.copyOf(clients)) {
             byNickname.put(client.nickname, client);
@@ -955,31 +976,75 @@ public abstract class BaseFmucConvergenceIT extends BaseFmucIT {
         final List<String> problems = new ArrayList<>();
         int first = Integer.MAX_VALUE;
         for (final Client viewer : List.copyOf(clients)) {
+            final List<Seen<Presence>> presences;
             synchronized (viewer.presences) {
-                for (final Seen<Presence> seen : viewer.presences) {
-                    if (seen.stanza().getType() != Presence.Type.unavailable) {
-                        continue;
-                    }
-                    final String nickname = seen.stanza().getFrom().getResourceOrEmpty().toString();
-                    final Client occupant = byNickname.get(nickname);
-                    if (occupant == null || occupant == viewer || occupant.participant.side() == viewer.participant.side()) {
-                        continue;
-                    }
-                    if (occupant.leftAt == null || seen.at().isBefore(occupant.leftAt)) {
-                        final int during = stepAt(seen.at());
-                        problems.add(viewer.nickname + " in " + viewer.participant.side().describe() + " was shown " + nickname + " leaving at " + seen.at()
-                                + " (during step #" + during + "), who " + (occupant.leftAt == null ? "never left" : "left only at " + occupant.leftAt)
-                                + ": " + seen.stanza().toXML());
-                        first = Math.min(first, during);
-                    }
+                presences = List.copyOf(viewer.presences);
+            }
+            for (final Seen<Presence> seen : presences) {
+                if (seen.stanza().getType() != Presence.Type.unavailable) {
+                    continue;
+                }
+                final String nickname = seen.stanza().getFrom().getResourceOrEmpty().toString();
+                final Client occupant = byNickname.get(nickname);
+                if (occupant == null || occupant == viewer || occupant.participant.side() == viewer.participant.side()) {
+                    continue;
+                }
+                if (occupant.leftAt != null && !seen.at().isBefore(occupant.leftAt)) {
+                    continue;
+                }
+                final String wrong = wrongLeave(seen, occupant, presences);
+                if (wrong != null) {
+                    final int during = stepAt(seen.at());
+                    problems.add(viewer.nickname + " in " + viewer.participant.side().describe() + " was shown " + nickname + " leaving at " + seen.at()
+                            + " (during step #" + during + "), who " + (occupant.leftAt == null ? "never left" : "left only at " + occupant.leftAt)
+                            + ", " + wrong + ": " + seen.stanza().toXML());
+                    first = Math.min(first, during);
                 }
             }
         }
-        final String longest = outages.stream().max(Duration::compareTo).map(duration -> duration.toSeconds() + " s").orElse("none");
         if (!problems.isEmpty()) {
-            problems.add("the longest outage in the run lasted " + longest + " (the link timeout is two minutes)");
+            problems.add("the outages of the run: " + (outages.isEmpty() ? "none" : outages.stream()
+                    .map(outage -> outage.start() + " for " + outage.length().toSeconds() + " s").collect(Collectors.joining(", ")))
+                    + " (the link timeout is " + LINK_TIMEOUT.toSeconds() + " s)");
         }
         return new Check(problems, problems.isEmpty() ? -1 : first);
+    }
+
+    /**
+     * Why a leave of an occupant who had not left is wrong, or null when an outage made it right (see
+     * {@link #noWrongLeavesCheck()}).
+     *
+     * @param presences everything the viewing client received from its room, in order
+     */
+    private String wrongLeave(Seen<Presence> leave, Client occupant, List<Seen<Presence>> presences) {
+        for (final Outage outage : outages) {
+            final Instant earliest = outage.start().plus(LINK_TIMEOUT).minus(LEAVE_ALLOWANCE);
+            final Instant latest = recoveredAfter(outage);
+            if (leave.at().isBefore(earliest) || leave.at().isAfter(latest)) {
+                continue;
+            }
+            if (occupant.leftAt != null && !occupant.leftAt.isAfter(latest)) {
+                return null;
+            }
+            final boolean returned = presences.stream().anyMatch(later -> later.at().isAfter(leave.at())
+                    && later.stanza().getType() != Presence.Type.unavailable
+                    && occupant.nickname.equals(later.stanza().getFrom().getResourceOrEmpty().toString()));
+            return returned ? null : "during an outage that started at " + outage.start() + ", but was never shown them return once the other side was back";
+        }
+        return "with no outage that started at least the link timeout earlier and whose recovery had not yet ended";
+    }
+
+    /**
+     * When the recovery step after an outage ended, by which each observer's message had reached the other: the end of
+     * the first recovery step that started after the outage ended, or, if there is none, the end of the outage and the
+     * time a recovery step waits.
+     */
+    private Instant recoveredAfter(Outage outage) {
+        return steps.stream()
+                .filter(step -> step.kind == Kind.RECOVER && step.started != null && step.ended != null && !step.started.isBefore(outage.end()))
+                .map(step -> step.ended)
+                .findFirst()
+                .orElse(outage.end().plus(RECOVERY_TIMEOUT));
     }
 
     /**

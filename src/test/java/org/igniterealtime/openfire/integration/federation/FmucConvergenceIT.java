@@ -83,15 +83,18 @@ public class FmucConvergenceIT extends BaseFmucConvergenceIT {
     }
 
     /**
-     * No user was shown an occupant of the other room leaving who had not left: an outage shorter than the link timeout
-     * changes nothing that the users see.
+     * No user was shown an occupant of the other room leaving wrongly. An outage that lasts beyond the link timeout
+     * rightly shows the other side leaving and, once the federation is re-established, returning; a leave of someone
+     * who had not left is wrong when no outage had started at least the link timeout earlier, when it came after the
+     * recovery from that outage, or when it was never followed by a return although that occupant was still there.
      */
     @Test
     @Tag("fmuc-R57")
+    @Tag("fmuc-R59")
     @Tag("fmuc-R61")
-    void noOccupantOfTheOtherRoomIsShownLeavingWhoDidNotLeave() {
-        final Check check = noFalseLeavesCheck();
-        Assertions.assertTrue(check.passed(), report("no user is shown an occupant of the other room leaving who did not leave", check));
+    void noOccupantOfTheOtherRoomIsShownLeavingWrongly() {
+        final Check check = noWrongLeavesCheck();
+        Assertions.assertTrue(check.passed(), report("no user is shown an occupant of the other room leaving, except after an outage that lasted the link timeout, and then returning", check));
     }
 
     /**
