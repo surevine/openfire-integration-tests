@@ -18,9 +18,11 @@ VALUES ('xmpp.muc.room.fmuc.enabled', 'true')
 -- The timings of FMUC, shortened so that the tests do not wait for the defaults (in seconds): a join that is not
 -- answered times out after 10 (default 30), a failed join is retried after 2, doubling to 10 (defaults 5 and 60), a
 -- probe follows what was sent after 1 (default 5), an idle link is probed every 20 (default 300), and a probe that is
--- not answered within 10 is a failure (default 30). The link timeout keeps its default of two minutes: the tests of a
--- silent network failure of 20 seconds need it to stay well above that. A test of what happens when the link timeout
--- passes lowers xmpp.muc.room.fmuc.link.timeout in the admin console and restores it. An Openfire that does not know
+-- not answered within 10 is a failure (default 30). The link timeout keeps its default of 10, after which the
+-- occupants of a room that cannot be reached are shown as leaving: the tests rely on that default. A silent network
+-- failure that is to go unnoticed must therefore be shorter than the probe timeout of 10, and a stopped or crashed
+-- server is shown leaving within a probe timeout and a link timeout of its connections closing, a failed host (whose
+-- connections stay open) within a probe interval, a probe timeout and a link timeout. An Openfire that does not know
 -- these properties ignores them.
 INSERT INTO ofProperty (name, propValue) VALUES
     ('xmpp.muc.room.fmuc.join.timeout', '10'),
