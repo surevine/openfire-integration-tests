@@ -15,15 +15,17 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 import static org.igniterealtime.openfire.integration.federation.FederatedTestEnvironment.*;
 
 /**
  * Base class for integration tests of how FMUC (XEP-0289, federated MUC) recovers when one of the two servers goes down
  * and comes back: a user is in each federated room, with messages crossing in both directions; one server goes down
- * (as each subclass says: stopped, its process crashed, or its whole host failed); the user on the other server (the
- * survivor) sends a message while it is down; the server is started again, and its user reconnects and rejoins with
- * the same nickname, asking for history.
+ * (as each subclass says: stopped, its process crashed, or its whole host failed); nobody speaks until the user on the
+ * other server (the survivor) has been shown the users of the server that went down leaving; the survivor then sends a
+ * message; the server is started again, and its user reconnects and rejoins with the same nickname, asking for history.
  *
  * The scenario is performed once, before the tests of the class ({@link #performScenario()}), and each test reports
  * one outcome of it, so that each outcome passes or fails on its own and the server is restarted only once per class.
@@ -41,12 +43,19 @@ public abstract class BaseFmucRestartIT extends BaseFmucIT {
     // several attempts.
     private static final Duration RECOVERY_TIMEOUT = Duration.ofSeconds(60);
 
-    // How long the survivor is watched, after the other server goes down, for a change in what they see of the occupants
-    // of that server. It is long enough for the survivor's room to have found out that the link failed (a message of the
-    // survivor comes back, or a probe goes unanswered for its timeout, within about half a minute in this environment),
-    // and still within the link timeout of two minutes, after which those occupants are shown as leaving.
-    private static final int SERVER_DOWN_OBSERVATION_SECONDS = 90;
-    private static final Duration SERVER_DOWN_OBSERVATION = Duration.ofSeconds(SERVER_DOWN_OBSERVATION_SECONDS);
+    // The timings of FMUC in this environment (fmuc.sql): an idle link is probed every 20 seconds, a probe that is not
+    // answered within 10 is a failure, and the link timeout keeps its default of 10, after which the occupants of a room
+    // that cannot be reached are shown as leaving.
+    private static final Duration PROBE_INTERVAL = Duration.ofSeconds(20);
+    private static final Duration PROBE_TIMEOUT = Duration.ofSeconds(10);
+    private static final Duration LINK_TIMEOUT = Duration.ofSeconds(10);
+
+    // Allowance for the second at which deadlines are acted on, for the leave to reach the survivor's client, and for
+    // the server going down not to be instantaneous.
+    private static final Duration MARGIN = Duration.ofSeconds(5);
+
+    // How long the page of the survivor's room is given, once the leave was seen, to show the federation's new state.
+    private static final Duration PAGE_SETTLE = Duration.ofSeconds(10);
 
     // How many messages of history the user who rejoins asks for: enough for every message of the scenario.
     private static final int REJOIN_HISTORY_STANZAS = 50;
@@ -76,6 +85,20 @@ public abstract class BaseFmucRestartIT extends BaseFmucIT {
     }
 
     /**
+     * How soon after the server goes down the survivor must be shown its users leaving, in a room where nobody speaks.
+     *
+     * When the server is stopped or its process crashes, its connections close, so the survivor's room probes at once
+     * (R58): the probe is refused, or goes unanswered for the probe timeout, and the leave follows the link timeout
+     * later (R59). Without that probe a quiet room would find out only after the probe interval. When the host fails,
+     * nothing closes, so the survivor's room finds out from the probe it sends once nothing has been received for the
+     * probe interval, which then goes unanswered for the probe timeout.
+     */
+    private Duration leaveWithin() {
+        final Duration detection = failure() == Failure.HOST_FAILURE ? PROBE_INTERVAL.plus(PROBE_TIMEOUT) : PROBE_TIMEOUT;
+        return detection.plus(LINK_TIMEOUT).plus(MARGIN);
+    }
+
+    /**
      * Whether the server that goes down is the first (whose room, muc2, joins muc4), rather than the second.
      */
     protected abstract boolean restartsJoiningServer();
@@ -89,8 +112,10 @@ public abstract class BaseFmucRestartIT extends BaseFmucIT {
     private Occupant survivor;
     private String returningNickname;
     private String sentWhileDown;
-    private boolean sawLeaveWhileDown;
-    private String survivorFederationPageWhileDown;
+    private Duration leaveSeenAfter;
+    private String survivorFederationPageAfterLeave;
+    private String survivorFederationStateAfterLeave;
+    private boolean sawLeaveThenReturn;
     private Crossing crossing;
     private boolean missedMessageArrived;
     private long missedMessageWaitedSeconds;
@@ -140,24 +165,41 @@ public abstract class BaseFmucRestartIT extends BaseFmucIT {
         returningNickname = leaving.nickname;
         final int presencesBeforeDown = survivor.presences.size();
 
-        // The server goes down, and the survivor sends a message.
+        // The server goes down. Nobody speaks in the survivor's room: it must find out by itself.
         if (failure() == Failure.HOST_FAILURE) {
             relayHeld = true;
             holdRelayed();
         }
+        final Instant down = Instant.now();
         if (failure() == Failure.STOP) {
             stopServer(restartedDomain);
         } else {
             killServer(restartedDomain);
         }
-        // Something for the survivor's room to send, so that it finds out that the link failed without waiting for
-        // an idle probe.
-        survivor.room.sendMessage(prefix + "sent-as-" + restartedDomain + "-went-down");
-        sawLeaveWhileDown = survivor.awaitOccupant(returningNickname, false, SERVER_DOWN_OBSERVATION);
-        survivorFederationPageWhileDown = survivorConsole.roomFederationText(survivorRoomAddress);
-        logger.info("Observed: after {} {}, {} in {} {} {} leave within {} seconds; occupants seen: {}.", restartedDescription(), failure().down,
-                survivor.nickname, survivorRoom(), sawLeaveWhileDown ? "saw" : "did not see", returningNickname,
-                SERVER_DOWN_OBSERVATION.toSeconds(), survivor.describeOccupants());
+        // An orderly stop takes a few seconds, at the end of which its connections close; the time allowed counts from
+        // then. The time of the leave counts from before the server was told to go down.
+        final Instant gone = Instant.now();
+        final boolean sawLeave = survivor.awaitOccupant(returningNickname, false, untilNonNegative(gone.plus(leaveWithin())));
+        leaveSeenAfter = sawLeave ? Duration.between(down, Instant.now()) : null;
+        logger.info("Observed: after {} {}, {} in {} {} {} leave{} (allowed {} seconds); occupants seen: {}.", restartedDescription(), failure().down,
+                survivor.nickname, survivorRoom(), sawLeave ? "saw" : "did not see", returningNickname,
+                sawLeave ? " after " + leaveSeenAfter.toMillis() + " ms" : "", leaveWithin().toSeconds(), survivor.describeOccupants());
+
+        // What the Federation page of the survivor's room shows once its users saw the other side leave. A stopped server
+        // may have announced the leave itself before the link timeout passed, so the page is given until the time that
+        // the leave was allowed, and a little longer.
+        final String peerAddress = restartsJoiningServer() ? FEDERATED_ROOM_1 : FEDERATED_ROOM_2;
+        final Instant settled = Instant.now().plus(PAGE_SETTLE);
+        final Instant allowed = gone.plus(leaveWithin()).plus(PAGE_SETTLE);
+        final Instant pageDeadline = settled.isAfter(allowed) ? settled : allowed;
+        do {
+            survivorFederationPageAfterLeave = survivorConsole.roomFederationText(survivorRoomAddress);
+            survivorFederationStateAfterLeave = federationState(survivorFederationPageAfterLeave, peerAddress);
+            if (federationEndedAsExpected()) {
+                break;
+            }
+            Thread.sleep(1_000);
+        } while (Instant.now().isBefore(pageDeadline));
         sentWhileDown = prefix + "sent-while-" + restartedDomain + "-was-down";
         survivor.room.sendMessage(sentWhileDown);
         Assertions.assertTrue(survivor.awaitBody(sentWhileDown, DELIVERY_TIMEOUT).isPresent(), survivor.nickname + " sent a message in "
@@ -188,13 +230,44 @@ public abstract class BaseFmucRestartIT extends BaseFmucIT {
             Thread.sleep(1_000);
             survivorServerEntries = survivorConsole.occupantsWithNickname(survivorRoomAddress, returningNickname);
         }
+        sawLeaveThenReturn = leaveThenReturnSeen(presencesBeforeDown);
         logger.info("Observed: since the server went down, {} received from {} the presences {} ({}).", survivor.nickname, returningNickname,
-                survivor.describePresencesOf(returningNickname), leaveThenReturnSeen(presencesBeforeDown) ? "a leave, then a return" : "no leave followed by a return");
+                survivor.describePresencesOf(returningNickname), sawLeaveThenReturn ? "a leave, then a return" : "no leave followed by a return");
         survivorOccupantsAfterReturn = survivor.describeOccupants();
         logger.info("Observed: after {} {}, {} saw the occupants {}; {} saw {} and the presences of {}: {}; the Occupants page of {} on {} lists {} occupant(s) named {}.",
                 restartedDescription(), failure().restarted, rejoined.nickname, rejoined.describeOccupants(), survivor.nickname,
                 survivorOccupantsAfterReturn, returningNickname, survivor.describePresencesOf(returningNickname), survivorRoomAddress,
                 survivorDomain, survivorServerEntries, returningNickname);
+    }
+
+    private static Duration untilNonNegative(Instant end) {
+        final Duration remaining = Duration.between(Instant.now(), end);
+        return remaining.isNegative() ? Duration.ZERO : remaining;
+    }
+
+    /**
+     * The state that a room's Federation page shows for its federation with a peer (each row of its table of
+     * federations gives the peer's address, the direction, then the state), or null when the page lists no federation
+     * with it.
+     */
+    private static String federationState(String pageText, String peer) {
+        final Matcher row = Pattern.compile(Pattern.quote(peer) + " (?:This room joins it|It joins this room) (\\S+)").matcher(pageText);
+        return row.find() ? row.group(1) : null;
+    }
+
+    /**
+     * Whether the survivor's Federation page shows what the profile expects once the link timeout has passed: the
+     * federation is no longer standing. A joining room goes on retrying (R14, R59), so it shows Waiting or Joining. A
+     * joined room forgets the federation (R59), so it no longer lists it; with the hold-and-repeat layer on, the profile
+     * re-establishes the federation by a join as R56 does (R74), so a joined room that still lists it as Interrupted is
+     * accepted too.
+     */
+    private boolean federationEndedAsExpected() {
+        final String state = survivorFederationStateAfterLeave;
+        if (!restartsJoiningServer()) {
+            return "Waiting".equals(state) || "Joining".equals(state);
+        }
+        return state == null || (isFmucHoldAndRepeat() && "Interrupted".equals(state));
     }
 
     /**
@@ -270,69 +343,71 @@ public abstract class BaseFmucRestartIT extends BaseFmucIT {
     }
 
     /**
-     * The survivor sees the returning user in the room, and the survivor's server holds that user once: it does not hold
-     * an entry for the user's old session as well as one for the new.
+     * The survivor, who was shown the returning user leave while the other server was down, is shown them return, and
+     * the survivor's server holds that user once: it does not hold an entry for the user's old session as well as one
+     * for the new.
      *
-     * Whether the survivor sees the user leave in between is not asserted. The profile of the FMUC rework has the room
-     * that stayed up replace what it knew of the other room by difference when that room joins again (R10, R15), so
-     * that its occupants see only real changes: a user who is back under the same nickname need not be shown leaving.
+     * The server is down for longer than the link timeout (the survivor is shown the leave before it is started again),
+     * so the profile has the survivor see the user leave and return (R61): the join that follows the restart cannot
+     * hide an outage that the survivor has already been shown.
      */
     @Test
     @Tag("fmuc-R15")
     @Tag("fmuc-R52")
+    @Tag("fmuc-R61")
     void survivorSeesReturningUserOnce() {
         Assertions.assertAll(
                 () -> Assertions.assertTrue(survivorSeesReturningUser, context() + survivor.nickname + " in " + survivorRoom()
                         + " expected to see " + returningNickname + " among the occupants, but received the presences "
                         + survivor.describePresencesOf(returningNickname) + " from them since the server went down. The occupants they saw: "
                         + survivorOccupantsAfterReturn + "."),
+                () -> Assertions.assertTrue(sawLeaveThenReturn, context() + survivor.nickname + " in " + survivorRoom() + " expected to be shown "
+                        + returningNickname + " leaving while the server was down and returning afterwards, but received the presences "
+                        + survivor.describePresencesOf(returningNickname) + " from them since the server went down."),
                 () -> Assertions.assertEquals(1, survivorServerEntries, context() + "the Occupants page of " + survivorRoom()
                         + " expected to list one occupant named " + returningNickname + ", but listed " + survivorServerEntries + "."));
     }
 
     /**
-     * While the other server is down, the survivor sees no change: the occupants of the other room stay listed for the
-     * {@value #SERVER_DOWN_OBSERVATION_SECONDS} seconds that the survivor is watched, which is well within the link
-     * timeout of two minutes (R57, R61 of the profile of the FMUC rework). They are shown as leaving only when the link
-     * timeout has passed without the other room joining again.
+     * While the other server is down, in a room where nobody speaks, the survivor is shown the users of the other room
+     * leaving, within the time that {@link #leaveWithin()} allows for the way the server went down (R58, R59, R61 of
+     * the profile of the FMUC rework). When the server crashed or its host failed, nothing announces the leave, so it is
+     * shown no sooner than the link timeout after the server went down (R57). A server that is stopped in an orderly way
+     * may announce its users' leaves as their sessions end (R21), which the survivor is rightly shown at once.
      */
     @Test
     @Tag("fmuc-R57")
+    @Tag("fmuc-R58")
+    @Tag("fmuc-R59")
     @Tag("fmuc-R61")
-    void survivorSeesNoChangeWhileOtherServerIsDown() {
-        // A server that is stopped in an orderly way may still announce that its users leave as their sessions end
-        // (R21), which the survivor would rightly be shown. Only a crash and a host failure are sure to say nothing.
-        Assumptions.assumeTrue(failure() != Failure.STOP, "A server that is stopped may announce its users' leaves as it shuts down.");
-        Assertions.assertFalse(sawLeaveWhileDown, "After " + restartedDescription() + " " + failure().down + ", " + survivor.nickname
-                + " in " + survivorRoom() + " expected to go on seeing " + returningNickname + ", who was in " + restartedRoom()
-                + ", for as long as the link timeout has not passed, but saw them leave within " + SERVER_DOWN_OBSERVATION.toSeconds()
-                + " seconds.");
+    void survivorIsShownTheOtherServersUsersLeavingWhileItIsDown() {
+        Assertions.assertNotNull(leaveSeenAfter, "After " + restartedDescription() + " " + failure().down + ", " + survivor.nickname
+                + " in " + survivorRoom() + " expected to be shown " + returningNickname + ", who was in " + restartedRoom()
+                + ", leaving within " + leaveWithin().toSeconds() + " seconds, but still saw them. The occupants they saw: " + survivor.describeOccupants() + ".");
+        if (failure() != Failure.STOP) {
+            Assertions.assertTrue(leaveSeenAfter.compareTo(LINK_TIMEOUT.minusSeconds(1)) >= 0, "After " + restartedDescription() + " " + failure().down + ", "
+                    + survivor.nickname + " in " + survivorRoom() + " was shown " + returningNickname + " leaving after " + leaveSeenAfter.toMillis()
+                    + " ms, before the link timeout of " + LINK_TIMEOUT.toSeconds() + " seconds had passed since the server went down.");
+        }
     }
 
     /**
-     * While the other server is down, the survivor's room has found out: within the
-     * {@value #SERVER_DOWN_OBSERVATION_SECONDS} seconds that the survivor is watched, its Federation page no longer
-     * shows the federation as standing, but as waiting to join again (when the survivor's room is the joining room) or
-     * as interrupted (when it is the joined room); with the hold-and-repeat layer on, as Unconfirmed on either side, which
-     * it stays until the link timeout of two minutes has passed (R74). Together with {@link #survivorSeesNoChangeWhileOtherServerIsDown()}
-     * this shows that the occupants stay listed although the failure was seen, and not because it went unnoticed.
+     * Once the survivor has been shown the other side leaving, the Federation page of the survivor's room shows that the
+     * federation is no longer standing: when the survivor's room is the joining room, Waiting or Joining, as it goes on
+     * trying to join again (R14, R59); when it is the joined room, it no longer lists the federation, which it forgot
+     * when the link timeout passed (R59).
      */
     @Test
-    @Tag("fmuc-R55")
+    @Tag("fmuc-R59")
     @Tag("fmuc-R71")
-    void survivorsRoomFindsOutThatTheLinkFailedWhileOtherServerIsDown() {
-        final boolean survivorJoins = !restartsJoiningServer();
-        // With the hold-and-repeat layer on (the profile fmuc-hold-and-repeat), a failure makes the link Unconfirmed on
-        // either side and does not interrupt the federation until the link timeout has passed (R74).
-        final String expected = isFmucHoldAndRepeat() ? "Unconfirmed" : survivorJoins ? "Waiting (or Joining again)" : "Interrupted";
-        final boolean foundOut = isFmucHoldAndRepeat()
-                ? survivorFederationPageWhileDown.contains("Unconfirmed")
-                : survivorJoins
-                ? survivorFederationPageWhileDown.contains("Waiting") || survivorFederationPageWhileDown.contains("Joining")
-                : survivorFederationPageWhileDown.contains("Interrupted");
-        Assertions.assertTrue(foundOut, "After " + restartedDescription() + " " + failure().down + ", the Federation page of " + survivorRoom()
-                + " expected to show, " + SERVER_DOWN_OBSERVATION.toSeconds() + " seconds later, that its federation is "
-                + expected + ", but showed: " + survivorFederationPageWhileDown);
+    void survivorsFederationPageShowsTheFederationEndedWhileOtherServerIsDown() {
+        final String expected = restartsJoiningServer()
+                ? "no longer to list its federation with the other room" + (isFmucHoldAndRepeat() ? " (or to list it as Interrupted)" : "")
+                : "its federation with the other room as Waiting or Joining";
+        Assertions.assertTrue(federationEndedAsExpected(), "After " + restartedDescription() + " " + failure().down + " and " + survivor.nickname
+                + " was shown its users leaving, the Federation page of " + survivorRoom() + " was expected to show " + expected
+                + ", but showed " + (survivorFederationStateAfterLeave == null ? "no federation with it" : "it as " + survivorFederationStateAfterLeave)
+                + ": " + survivorFederationPageAfterLeave);
     }
 
     /**
