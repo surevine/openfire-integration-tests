@@ -101,8 +101,8 @@ Run one class, or one test, with `-Dit.test`, which needs the profile too:
 ./mvnw verify -Pfmuc -Dit.test=FmucAccessIT#unlistedRoomOfAnotherNodeIsRejected
 ```
 
-A full FMUC run takes well over fifteen minutes: several tests wait out a network failure of two minutes, and each
-restart class stops and starts a server. Some of the tests fail by design: they reproduce defects of FMUC, an
+A full FMUC run takes well over fifteen minutes: several tests wait out a network failure of up to two minutes, and
+each restart class stops and starts a server. Some of the tests fail by design: they reproduce defects of FMUC, an
 experimental feature of Openfire, and pass once those are fixed. The pull request that adds them and the Openfire
 tickets that they reproduce list which. They are therefore not part of the default `./mvnw verify`, which Openfire's CI
 runs.
@@ -151,8 +151,13 @@ nothing is left out.
 
 The FMUC run shortens the timings of FMUC (`fmuc.sql`, in seconds): a join that is not answered times out after 10, a
 failed join is retried after 2, doubling to 10, a probe follows what was sent after 1, an idle link is probed every 20,
-and a probe that is not answered within 10 is a failure. The link timeout keeps its default of two minutes; a test of
-what happens when it passes lowers `xmpp.muc.room.fmuc.link.timeout` in the admin console and sets it back.
+and a probe that is not answered within 10 is a failure. The link timeout (`xmpp.muc.room.fmuc.link.timeout`) keeps
+its default of 10, after which the occupants of a room that cannot be reached are shown as leaving, and the tests rely
+on it. A silent network failure that is to go unnoticed is therefore shorter than the probe timeout (7 seconds), and a
+break that occupants must not see lasts 2 seconds, so that the join that repairs it completes within the link timeout.
+When a server stops or crashes, or the link between the servers is cut, the connections close and each room probes at
+once, so its users are shown the other side leaving within a probe timeout and a link timeout; when a host fails,
+nothing closes, and they are shown it within a probe interval, a probe timeout and a link timeout.
 
 Before the first test of each class, FMUC is switched on for both servers and federation of `muc2` and `muc4` is
 switched off and on again, so that no class depends on the one before it. The servers reach each other through the
@@ -175,8 +180,9 @@ leaves out the tests tagged `fmuc-without-hold-and-repeat`: `FmucJoiningNodeWire
 `unansweredProbeInterruptsTheFederationWithoutVisibleChange` and
 `interruptedNodeThatJoinsAgainIsSentWhatItAsksForAndSeenWithoutChange`, which need a failure to interrupt the federation
 at once (R56), where the layer first makes the link Unconfirmed and repairs it by repeating what it held (R74, R75).
-The restart classes expect the survivor's Federation page to show Unconfirmed rather than Waiting or Interrupted. Every
-other test, including `FmucResilienceIT`, is expected to pass unchanged. With `fmuc-stream-management` as well, this
+The restart classes also accept a joined survivor's Federation page that still lists the federation as Interrupted
+once the link timeout has passed, as the layer re-establishes the federation by a join (R74). Every other test,
+including `FmucResilienceIT`, is expected to pass unchanged. With `fmuc-stream-management` as well, this
 profile's directory is used, unless `-Dopenfire.it.fmuc.reports=<name>` names another.
 
 The FMUC run also installs the [Monitoring plugin](https://github.com/igniterealtime/openfire-monitoring-plugin) on
@@ -211,7 +217,8 @@ the same environment as the FMUC run; `-Pfmuc` leaves it out. It writes to `targ
   observer sends a message and the series waits until the other has seen it; at most 15 messages are sent during an
   outage, so that the 25 messages of a room's history can recover them. After the series it waits for quiet, and each
   test checks one invariant: both rooms show the same occupants with the same status, and the same subject; each
-  observer saw every message once; no user was shown someone of the other room leaving who had not left; neither
+  observer saw every message once; no user was shown someone of the other room leaving who had not left, except
+  after an outage had lasted the link timeout and before its recovery, and then followed by their return; neither
   server logged an ERROR line; both Federation pages show the federation as Federated.
 - `FmucConvergenceRestartIT` (tag `fmuc-soak-restarts`): the same series with a server stopped or killed and started
   again (up to three times) in place of the link failing; its tests check that no client saw a message twice and that
