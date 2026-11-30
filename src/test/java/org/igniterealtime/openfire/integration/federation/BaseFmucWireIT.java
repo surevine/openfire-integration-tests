@@ -38,9 +38,16 @@ public abstract class BaseFmucWireIT extends BaseFmucIT {
     protected static final Duration PROBE_INTERVAL_SETTING = Duration.ofSeconds(20);
     protected static final Duration PROBE_TIMEOUT = Duration.ofSeconds(10);
 
-    // The system properties of the link timeout (in seconds) and of the hold-and-repeat layer, and their defaults.
-    protected static final String LINK_TIMEOUT_PROPERTY = "xmpp.muc.room.fmuc.link.timeout";
-    protected static final String DEFAULT_LINK_TIMEOUT_SECONDS = "120";
+    // The link timeout, which fmuc.sql leaves at its default: after a failure, the occupants known through the peer stay
+    // listed for this long, and are then shown as leaving. A test that shows that occupants see no change after a
+    // failure looks within this grace.
+    protected static final Duration LINK_TIMEOUT = Duration.ofSeconds(10);
+
+    // How long a test that has just seen a failure watches for something that must not happen, and still ends well
+    // within the link timeout of the failure.
+    protected static final Duration WITHIN_THE_GRACE = Duration.ofSeconds(3);
+
+    // The system property of the hold-and-repeat layer.
     protected static final String HOLD_AND_REPEAT_PROPERTY = "xmpp.muc.room.fmuc.link.hold-and-repeat";
 
     // The value of the hold-and-repeat property that the run starts the servers with (true in the profile
