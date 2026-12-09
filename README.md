@@ -272,6 +272,15 @@ with TLS off, the bytes split into the units of the XML stream, so that bytes ca
 what is lost or reordered, in the direction it was set for, and a capture counts the bytes that the relay counts and
 finds a message in them.
 
+Scenarios extend `BaseFmucNetworkIT`, which sets the link conditions of a test, captures the link over a period, sends marked
+messages and status changes and times their receipt at a client on the other side, counts the times a server logs an
+interruption of federation, and records the metrics with `FmucMetrics`. The results file is `fmuc-metrics.csv` in the run's
+log directory (`target/failsafe-reports/fmuc-network`), with one row per scenario, configuration and metric, and the run
+header on every row: the Openfire image tag and the commit it names (`OPENFIRE_TAG`), Stream Management on or off, and
+hold-and-repeat on or off. The `basis` column says what a value counts: whole stanzas attributed from the capture, what the
+clients saw, lines in a server's log, or, for packets dropped and retransmitted bytes, the link itself (TCP packets and
+bytes, not stanzas). The calculations have unit tests, run by `./mvnw test`; `FmucMetricsSmokeIT` proves the base class.
+
 netem needs the kernel of the Docker host to have the `sch_netem` queueing discipline:
 
 - Docker Desktop on macOS: available (checked on Docker Desktop with the LinuxKit kernel 7.0.14, December 2026).

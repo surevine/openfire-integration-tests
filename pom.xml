@@ -133,9 +133,8 @@
                 <groupId>org.apache.maven.plugins</groupId>
                 <artifactId>maven-surefire-plugin</artifactId>
                 <version>3.1.2</version>
-                <configuration>
-                    <skipTests>true</skipTests>
-                </configuration>
+                <!-- Runs the unit tests, those whose class names end in Test (no containers); the integration tests, whose
+                     names end in IT, run in Failsafe. -->
             </plugin>
 
             <!-- Integration Test Execution -->
