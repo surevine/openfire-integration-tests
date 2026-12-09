@@ -75,6 +75,10 @@ public final class FmucMetrics {
         MESSAGES_SHOWN_TWICE("messages", Basis.CLIENT),
         /** The time from the link being restored to the first message sent after that being seen on the other side. */
         RECOVERY_TIME("ms", Basis.CLIENT),
+        /** The time from the first occupant of the joining room joining to the joining room showing the federation as formed (its Federation page). */
+        JOIN_TIME("ms", Basis.CLIENT),
+        /** The join requests that the link carried in a period: one per attempt to join, so more than one where a join was tried again. */
+        JOIN_REQUESTS("requests", Basis.STANZA),
         /** Times a server logged that federation was interrupted while the link was up (beyond those that outages justify). */
         FALSE_FAILURES("failures", Basis.SERVER_LOG),
         /** Times an occupant saw another occupant leave. */

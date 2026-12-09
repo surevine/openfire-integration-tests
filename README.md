@@ -288,6 +288,14 @@ hold-and-repeat on or off. The `basis` column says what a value counts: whole st
 clients saw, lines in a server's log, or, for packets dropped and retransmitted bytes, the link itself (TCP packets and
 bytes, not stanzas). The calculations have unit tests, run by `./mvnw test`; `FmucMetricsSmokeIT` proves the base class.
 
+`FmucLinkQualityScenarioIT` runs scenarios over a link that stays up but is poor (steady high latency, a busy room at
+64 kbit/s, a join at 2.4 kbit/s, loss with jitter, one direction degraded), each with the second server and with the
+published-XEP reference node as the far side, using Openfire's default FMUC timings rather than the shorter ones of
+`fmuc.sql`. Stream Management and the hold-and-repeat layer combine with these tests as with the FMUC run:
+`-Pfmuc-network,fmuc-stream-management` writes to `target/failsafe-reports/fmuc-network-stream-management`,
+`-Pfmuc-network,fmuc-hold-and-repeat` to `fmuc-network-hold-and-repeat`, and with both, name the directory with
+`-Dopenfire.it.fmuc.network.reports=<name>`.
+
 netem needs the kernel of the Docker host to have the `sch_netem` queueing discipline:
 
 - Docker Desktop on macOS: available (checked on Docker Desktop with the LinuxKit kernel 7.0.14, December 2026).
