@@ -36,7 +36,9 @@ import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Consumer;
 import java.util.function.Predicate;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -74,8 +76,10 @@ import java.util.stream.Collectors;
  *   with a presence that carries {@code <left/>}.
  *
  * Nothing that the node sends is checked against what a real node would send: that is the point of it. It keeps every
- * stanza it receives, and answers each IQ request it receives (service discovery with an identity of a text conference,
- * a ping as the test asked, anything else with service-unavailable). It does not relay between rooms.
+ * stanza it receives, with the time it arrived ({@link #arrivals()}), passes each to the listeners that a caller added
+ * ({@link #addListener(Consumer)}), and answers each IQ request it receives (service discovery with an identity of a
+ * text conference, a ping as the test asked, anything else with service-unavailable). It does not relay between rooms.
+ * {@link PublishedXepNode} builds a room on it that behaves as the published XEP describes.
  */
 public class FakeFmucNode implements AutoCloseable {
     private static final Logger logger = LoggerFactory.getLogger(FakeFmucNode.class);
@@ -109,6 +113,8 @@ public class FakeFmucNode implements AutoCloseable {
     private final Socket socket;
     private final Writer writer;
     private final List<Stanza> received = Collections.synchronizedList(new ArrayList<>());
+    private final List<Arrival> arrivals = Collections.synchronizedList(new ArrayList<>());
+    private final List<Consumer<Stanza>> listeners = new CopyOnWriteArrayList<>();
     private final CompletableFuture<String> streamId = new CompletableFuture<>();
     private final CompletableFuture<Void> handshakeAccepted = new CompletableFuture<>();
     private final Map<String, JoinedRoom> joinedRooms = new ConcurrentHashMap<>();
@@ -154,6 +160,12 @@ public class FakeFmucNode implements AutoCloseable {
         public boolean isRejected() {
             return rejection != null;
         }
+    }
+
+    /**
+     * A stanza that the node received, and when it arrived.
+     */
+    public record Arrival(Instant at, Stanza stanza) {
     }
 
     private FakeFmucNode(final String domain, final Socket socket) throws IOException {
@@ -851,13 +863,32 @@ public class FakeFmucNode implements AutoCloseable {
     }
 
     /**
+     * Every stanza that the node has received since it connected, with the time it arrived, in order. Unlike
+     * {@link #received()}, {@link #forgetReceived()} does not clear it.
+     */
+    public List<Arrival> arrivals() {
+        synchronized (arrivals) {
+            return List.copyOf(arrivals);
+        }
+    }
+
+    /**
+     * Adds a listener that is given each stanza that the node receives from now on, on the thread that reads the
+     * server's stream, after the node has recorded it and answered it if it is an IQ request or a join request to a
+     * scripted joined room. A listener that throws is logged and does not stop the node reading.
+     */
+    public void addListener(final Consumer<Stanza> listener) {
+        listeners.add(listener);
+    }
+
+    /**
      * Forgets the stanzas that the node has received so far.
      */
     public void forgetReceived() {
         received.clear();
     }
 
-    private static String unescape(final String text) {
+    static String unescape(final String text) {
         return text.replace("&lt;", "<").replace("&gt;", ">").replace("&apos;", "'").replace("&quot;", "\"").replace("&amp;", "&");
     }
 
@@ -935,7 +966,22 @@ public class FakeFmucNode implements AutoCloseable {
 
     private void receive(final Stanza stanza) throws IOException {
         logger.info("Fake FMUC node {} received: {}", domain, stanza.toXML());
+        arrivals.add(new Arrival(Instant.now(), stanza));
         received.add(stanza);
+        try {
+            answer(stanza);
+        } finally {
+            for (final Consumer<Stanza> listener : listeners) {
+                try {
+                    listener.accept(stanza);
+                } catch (Exception e) {
+                    logger.warn("A listener of fake FMUC node {} failed on: {}", domain, stanza.toXML(), e);
+                }
+            }
+        }
+    }
+
+    private void answer(final Stanza stanza) throws IOException {
         if (isJoinRequest(stanza) && stanza.getTo() != null && stanza.getTo().getLocalpartOrNull() != null) {
             final JoinedRoom joined = joinedRooms.get(stanza.getTo().getLocalpartOrNull().toString());
             if (joined != null) {
@@ -1007,7 +1053,7 @@ public class FakeFmucNode implements AutoCloseable {
         return HexFormat.of().formatHex(sha1.digest((streamId + secret).getBytes(StandardCharsets.UTF_8)));
     }
 
-    private static String escape(final String text) {
+    static String escape(final String text) {
         return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("'", "&apos;").replace("\"", "&quot;");
     }
 }

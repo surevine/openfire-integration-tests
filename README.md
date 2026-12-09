@@ -132,6 +132,13 @@ What the classes test:
   shows (no first-join marker, no timestamps, no message identity, the legacy delay element, the joiner echoed, the
   XEP's own end signals): that what Openfire sends such a peer is in the XEP's forms, and that what such a peer sends
   is handled as the profile's table for such a peer says. It runs in the FMUC run.
+- `PublishedXepNodeIT`: Openfire federated, in both roles, with a reference node (`PublishedXepNode`, a room built on the
+  fake FMUC node) that does what XEP-0289 0.2.1 describes and nothing more: no probes, retries, de-duplication or
+  resynchronisation, and an error in answer to a ping, as XMPP requires of an entity that does not implement it. It
+  tests that messages and presence cross, that Openfire takes that error as confirming the link, and that Openfire
+  accepts a peer's presence addressed in each of the ways the XEP's examples show. It runs in the FMUC run. The scenarios
+  over an impaired link can put the reference node in place of the far server (`BaseFmucNetworkIT.watch` and
+  `sendMessage` take one of its rooms), so that what goes wrong can be attributed to the published XEP.
 - `FmucAdminConsoleIT`: the Federation page of a room: the rooms that may join it, settings that it refuses, the state
   of each federation, and stopping one.
 - `FmucLinkMeasurementIT`: not a test of FMUC but a measurement of what Openfire returns for a stanza that it cannot

@@ -36,7 +36,8 @@ import static org.igniterealtime.openfire.integration.federation.FederatedTestEn
  * stanzas that crossed (server-to-server TLS is off), and the packets that the link dropped and the bytes it carried
  * again;</li>
  * <li>marked messages and status changes, sent by an occupant and timed when an occupant on the other side receives them
- * ({@link #watch}, {@link #sendMessage}, {@link #sendStatus}, {@link #awaitSeen});</li>
+ * ({@link #watch}, {@link #sendMessage}, {@link #sendStatus}, {@link #awaitSeen}), also by and at an occupant of a room
+ * of the published-XEP reference node ({@link PublishedXepNode}) in place of the far server;</li>
  * <li>a count of the times that the servers logged an interruption of federation ({@link #federationInterruptions()});</li>
  * <li>recording the outcome in the results file ({@link #record}, {@link #recordDelivery}, {@link #recordWindow},
  * {@link #recordOccupantChanges}), one row per metric, see {@link FmucMetrics}.</li>
@@ -266,6 +267,35 @@ public abstract class BaseFmucNetworkIT extends BaseFmucIT {
         return watch;
     }
 
+    /**
+     * Starts timing what the occupants of a room of the published-XEP reference node see, as {@link #watch(Occupant)}
+     * does for a client: the messages that reach the room from the other room (history included, so that history sent
+     * again counts as shown twice), status changes and leaves of the other room's occupants. It lets a scenario put the
+     * reference node in place of the far server: the node is an external component of the second server, so its
+     * traffic with a room on the first server crosses the link.
+     */
+    protected Watch watch(final PublishedXepNode node) {
+        final Watch watch = new Watch(null);
+        node.addListener(new PublishedXepNode.Listener() {
+            @Override
+            public void message(final PublishedXepNode.Delivery delivery) {
+                if (delivery.privateTo() == null) {
+                    watch.bodies.computeIfAbsent(keyOf(delivery.body()), key -> Collections.synchronizedList(new ArrayList<>())).add(delivery.at());
+                }
+            }
+
+            @Override
+            public void presence(final PublishedXepNode.PresenceChange change) {
+                watch.presences.add(new FmucMetrics.PresenceEvent(change.nickname(), change.available()));
+                if (change.status() != null) {
+                    watch.statuses.computeIfAbsent(keyOf(change.status()), key -> Collections.synchronizedList(new ArrayList<>())).add(change.at());
+                }
+            }
+        });
+        watches.add(watch);
+        return watch;
+    }
+
     // The key of a text: its first word (keys have no spaces).
     private static String keyOf(final String text) {
         final int space = text.indexOf(' ');
@@ -297,13 +327,27 @@ public abstract class BaseFmucNetworkIT extends BaseFmucIT {
      */
     protected String sendMessage(final Occupant sender, final Sent sent, final int size) throws Exception {
         final String key = prefix + "m" + nextKeyNumber() + ".";
+        sent.at.put(key, Instant.now());
+        sender.room.sendMessage(markedBody(key, size));
+        return key;
+    }
+
+    /**
+     * As {@link #sendMessage(Occupant, Sent, int)}, from a local occupant of a room of the published-XEP reference node.
+     */
+    protected String sendMessage(final PublishedXepNode node, final String nickname, final Sent sent, final int size) throws Exception {
+        final String key = prefix + "m" + nextKeyNumber() + ".";
+        sent.at.put(key, Instant.now());
+        node.say(nickname, markedBody(key, size));
+        return key;
+    }
+
+    private static String markedBody(final String key, final int size) {
         String body = key + " message";
         if (size > body.length()) {
             body += "x".repeat(size - body.length());
         }
-        sent.at.put(key, Instant.now());
-        sender.room.sendMessage(body);
-        return key;
+        return body;
     }
 
     /**
@@ -315,6 +359,16 @@ public abstract class BaseFmucNetworkIT extends BaseFmucIT {
         final String key = prefix + "s" + nextKeyNumber() + ".";
         sent.at.put(key, Instant.now());
         sender.room.changeAvailabilityStatus(key + " status", Presence.Mode.available);
+        return key;
+    }
+
+    /**
+     * As {@link #sendStatus(Occupant, Sent)}, for a local occupant of a room of the published-XEP reference node.
+     */
+    protected String sendStatus(final PublishedXepNode node, final String nickname, final Sent sent) throws Exception {
+        final String key = prefix + "s" + nextKeyNumber() + ".";
+        sent.at.put(key, Instant.now());
+        node.setStatus(nickname, null, key + " status");
         return key;
     }
 
