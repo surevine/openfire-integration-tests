@@ -33,6 +33,8 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import java.util.stream.Stream;
 
 /**
@@ -64,7 +66,10 @@ import java.util.stream.Stream;
  * the relay drop what it relays ({@link #dropRelayed(String, RelayDirection)}), break the connections through it
  * ({@link #breakRelayedConnections()}), or take the link between the servers down and up again ({@link #cutRelay()},
  * {@link #restoreRelay()}), or hold back everything it relays without closing anything, a silent network failure
- * ({@link #holdRelayed()}, {@link #releaseRelayed()}).
+ * ({@link #holdRelayed()}, {@link #releaseRelayed()}). It can also set the conditions of each direction of the link
+ * (latency, jitter, bandwidth, loss, reordering, a link that goes down and up in turn; {@link LinkConditions},
+ * {@link #setLinkConditions(LinkConditions, LinkConditions)}), with netem from a sidecar container in the relay's network
+ * namespace, and capture what the relay passes on ({@link LinkCapture}).
  *
  * A test can also stop one server, or kill its process, and start it again ({@link #stopServer(String)},
  * {@link #killServer(String)}, {@link #startServer(String)}): its container is stopped (or killed) and started, so that
@@ -248,6 +253,36 @@ public class FederatedTestEnvironment {
     private static String relayApi;
     // The Docker network that the relay is on: that of the federated environment.
     private static String relayNetwork;
+
+    // The prefix of the names of the relay's toxics that setLinkConditions() sets. The methods that break, cut, restore
+    // and release the link leave these alone.
+    private static final String LINK_TOXIC = "link-";
+
+    // The sidecar that applies netem and captures traffic in the relay's network namespace, with tc and tcpdump. Pinned
+    // to a version, so that the tools that the tests rely on do not change under them.
+    private static final String LINK_SIDECAR_CONTAINER = "openfire-s2s-relay-netem";
+    private static final String LINK_SIDECAR_IMAGE = "nicolaka/netshoot:v0.14";
+
+    // The relay's interface on the network of the federated environment, its only one besides the loopback.
+    static final String RELAY_INTERFACE = "eth0";
+
+    // The classes of the prio qdisc that installNetem() sets on that interface, and the handles of the netem qdisc of
+    // each, for what goes towards each server.
+    private static final String NETEM_TOWARDS_FIRST_CLASS = "1:1";
+    private static final String NETEM_TOWARDS_FIRST_HANDLE = "10:";
+    private static final String NETEM_TOWARDS_SECOND_CLASS = "1:2";
+    private static final String NETEM_TOWARDS_SECOND_HANDLE = "20:";
+
+    // How long stopFlapping() waits for a flapping thread to end.
+    private static final Duration FLAPPER_STOP_TIMEOUT = Duration.ofSeconds(10);
+
+    // The link conditions that are set, towards each server; whether netem is installed on the relay's interface; whether
+    // netem is available (null until checked); and the threads that flap the link.
+    private static LinkConditions towardsFirst = LinkConditions.NONE;
+    private static LinkConditions towardsSecond = LinkConditions.NONE;
+    private static boolean netemInstalled;
+    private static Boolean netemAvailable;
+    private static final List<Thread> flappers = new ArrayList<>();
 
     // Runs calls to the relay's API that releaseRelayed() may abandon; daemon threads, so that one still blocked in the
     // relay does not keep the JVM alive.
@@ -718,6 +753,7 @@ public class FederatedTestEnvironment {
             docker(true, "network", "connect", "--ip", address, "--alias", RELAY_HOST, relayNetwork, RELAY_CONTAINER);
         }
         configureRelay();
+        reapplyLinkConditions();
     }
 
     /**
@@ -852,7 +888,7 @@ public class FederatedTestEnvironment {
                 final JsonObject proxy = proxies.getAsJsonObject(name);
                 if (proxy == null) {
                     unclean.add(name + " is missing");
-                } else if (!proxy.get("enabled").getAsBoolean() || !proxy.getAsJsonArray("toxics").isEmpty()) {
+                } else if (!proxy.get("enabled").getAsBoolean() || hasToxicsOtherThanLinkConditions(proxy)) {
                     unclean.add(name + " " + proxy);
                 }
             }
@@ -860,6 +896,18 @@ public class FederatedTestEnvironment {
         } catch (final IOException | RuntimeException e) {
             return "the relay's proxies could not be read: " + e;
         }
+    }
+
+    /**
+     * Whether a proxy, as the relay's API describes it, has a toxic other than those of the link conditions.
+     */
+    private static boolean hasToxicsOtherThanLinkConditions(final JsonObject proxy) {
+        for (final var toxic : proxy.getAsJsonArray("toxics")) {
+            if (!toxic.getAsJsonObject().get("name").getAsString().startsWith(LINK_TOXIC)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**
@@ -912,7 +960,7 @@ public class FederatedTestEnvironment {
     /**
      * Breaks every connection through the relay, without closing the streams on them: the relay closes each in an
      * orderly way (TCP FIN) towards both servers, and drops nothing from then on. What was in flight is lost.
-     * Connections made later are relayed as normal.
+     * Connections made later are relayed as normal (under the link conditions, if any are set).
      *
      * A reset connection is not used: Openfire does not keep a session for resumption when its connection is reset
      * (OF-3464).
@@ -922,10 +970,20 @@ public class FederatedTestEnvironment {
     public static void breakRelayedConnections() throws IOException {
         for (final Proxy proxy : serverToServerProxies()) {
             proxy.disable();
-            for (final var toxic : proxy.toxics().getAll()) {
+            removeToxicsOtherThanLinkConditions(proxy);
+            proxy.enable();
+        }
+    }
+
+    /**
+     * Removes a proxy's toxics, except those of the link conditions ({@link #setLinkConditions(LinkConditions, LinkConditions)}),
+     * which stay until {@link #clearLinkConditions()}.
+     */
+    private static void removeToxicsOtherThanLinkConditions(final Proxy proxy) throws IOException {
+        for (final var toxic : proxy.toxics().getAll()) {
+            if (!toxic.getName().startsWith(LINK_TOXIC)) {
                 toxic.remove();
             }
-            proxy.enable();
         }
     }
 
@@ -946,15 +1004,13 @@ public class FederatedTestEnvironment {
 
     /**
      * Brings the link between the servers back up after {@link #cutRelay()}: the relay accepts and relays new
-     * connections again, with nothing dropped.
+     * connections again, with nothing dropped. The link conditions, if any are set, stay.
      *
      * @throws IOException if the relay cannot be configured
      */
     public static void restoreRelay() throws IOException {
         for (final Proxy proxy : serverToServerProxies()) {
-            for (final var toxic : proxy.toxics().getAll()) {
-                toxic.remove();
-            }
+            removeToxicsOtherThanLinkConditions(proxy);
             proxy.enable();
         }
     }
@@ -968,6 +1024,409 @@ public class FederatedTestEnvironment {
             proxies.add(relay.getProxy(domain));
         }
         return proxies;
+    }
+
+    /**
+     * Sets the same conditions on both directions of the link between the servers.
+     *
+     * @param conditions the conditions of each direction
+     * @throws IOException if the relay or the sidecar cannot be configured
+     * @throws InterruptedException if the thread is interrupted while waiting for a docker command
+     * @see #setLinkConditions(LinkConditions, LinkConditions)
+     */
+    public static void setLinkConditions(final LinkConditions conditions) throws IOException, InterruptedException {
+        setLinkConditions(conditions, conditions);
+    }
+
+    /**
+     * Sets the conditions of each direction of the link between the servers, in place of any set before, until
+     * {@link #clearLinkConditions()}: the latency on the relay's server-to-server proxies, and anything else with netem
+     * in the relay's network namespace ({@link LinkConditions}). A direction is what reaches one server over the link:
+     * on every connection between the servers, whichever server opened it.
+     *
+     * netem is applied from a sidecar container ({@value #LINK_SIDECAR_IMAGE}) that shares the relay's network namespace
+     * and has the capability NET_ADMIN. It is started the first time it is needed, and needs the kernel of the Docker
+     * host to have the netem queueing discipline (sch_netem); conditions that need it fail without it, so a test that
+     * sets them should first check {@link #isNetemAvailable()}. netem acts on what leaves the relay towards each server on
+     * the server-to-server ports only, so the external component of the FMUC tests, which the relay forwards too, is not
+     * affected; the latency toxic is on the server-to-server proxies only.
+     *
+     * The conditions stay when the link is cut and restored ({@link #cutRelay()}, {@link #restoreRelay()}), or its
+     * connections are broken, and are set again when the relay is restarted or a server is started again.
+     *
+     * @param towardsFirst  the conditions of what reaches the first server
+     * @param towardsSecond the conditions of what reaches the second server
+     * @throws IOException if the relay or the sidecar cannot be configured
+     * @throws InterruptedException if the thread is interrupted while waiting for a docker command
+     * @throws IllegalStateException if the servers do not reach each other through the relay, or the conditions need
+     * netem and it is not available
+     */
+    public static synchronized void setLinkConditions(final LinkConditions towardsFirst, final LinkConditions towardsSecond)
+            throws IOException, InterruptedException {
+        requireRelay();
+        stopFlapping();
+        FederatedTestEnvironment.towardsFirst = towardsFirst;
+        FederatedTestEnvironment.towardsSecond = towardsSecond;
+        applyRelayLatency();
+        if (towardsFirst.needsNetem() || towardsSecond.needsNetem()) {
+            if (!isNetemAvailable()) {
+                throw new IllegalStateException("The link conditions need netem, which the kernel of the Docker host does not provide "
+                        + "(the queueing discipline sch_netem): " + towardsFirst + " / " + towardsSecond);
+            }
+            installNetem();
+            startFlapping();
+        } else if (netemInstalled) {
+            removeNetem();
+        }
+        logger.info("Link conditions set: towards {}: {}; towards {}: {}.", XMPP1_DOMAIN, towardsFirst, XMPP2_DOMAIN, towardsSecond);
+    }
+
+    /**
+     * Removes the conditions of the link between the servers: the relay passes everything on at once again.
+     *
+     * @throws IOException if the relay or the sidecar cannot be configured
+     * @throws InterruptedException if the thread is interrupted while waiting for a docker command
+     */
+    public static void clearLinkConditions() throws IOException, InterruptedException {
+        setLinkConditions(LinkConditions.NONE, LinkConditions.NONE);
+    }
+
+    /**
+     * Whether netem can be used in the relay's network namespace: the sidecar adds a netem queueing discipline to the
+     * relay's loopback interface and removes it again. The answer is kept for as long as the relay runs.
+     *
+     * @return {@code true} if the kernel of the Docker host provides netem
+     * @throws IOException if a docker command cannot be run
+     * @throws InterruptedException if the thread is interrupted while waiting for a docker command
+     * @throws IllegalStateException if the servers do not reach each other through the relay
+     */
+    public static synchronized boolean isNetemAvailable() throws IOException, InterruptedException {
+        requireRelay();
+        if (netemAvailable == null) {
+            ensureLinkSidecar();
+            final CommandResult added = runDocker("exec", LINK_SIDECAR_CONTAINER, "tc", "qdisc", "add", "dev", "lo", "root", "netem", "delay", "0ms");
+            netemAvailable = added.exitCode() == 0;
+            if (netemAvailable) {
+                runDocker("exec", LINK_SIDECAR_CONTAINER, "tc", "qdisc", "del", "dev", "lo", "root");
+            } else {
+                logger.warn("netem is not available in the relay's network namespace: {}", added.output());
+            }
+        }
+        return netemAvailable;
+    }
+
+    /**
+     * What netem has passed on and dropped towards a server since the link conditions that need it were last set: its
+     * counters for that direction (tc -s qdisc).
+     *
+     * @param receivingDomain the domain of the server
+     * @return the counters
+     * @throws IOException if the docker command cannot be run
+     * @throws InterruptedException if the thread is interrupted while waiting for the command
+     * @throws IllegalStateException if netem is not applied, or its counters cannot be read
+     */
+    public static synchronized NetemStatistics netemStatistics(final String receivingDomain) throws IOException, InterruptedException {
+        if (!netemInstalled) {
+            throw new IllegalStateException("netem is not applied: no link conditions that need it are set.");
+        }
+        final String handle = XMPP1_DOMAIN.equals(receivingDomain) ? NETEM_TOWARDS_FIRST_HANDLE : NETEM_TOWARDS_SECOND_HANDLE;
+        final String output = docker(true, "exec", LINK_SIDECAR_CONTAINER, "tc", "-s", "qdisc", "show", "dev", RELAY_INTERFACE);
+        final Matcher matcher = Pattern.compile("qdisc netem " + handle + " .*?\\n\\s*Sent (\\d+) bytes (\\d+) pkt \\(dropped (\\d+)", Pattern.DOTALL).matcher(output);
+        if (!matcher.find()) {
+            throw new IllegalStateException("The counters of netem towards " + receivingDomain + " were not found: " + output);
+        }
+        return new NetemStatistics(Long.parseLong(matcher.group(1)), Long.parseLong(matcher.group(2)), Long.parseLong(matcher.group(3)));
+    }
+
+    /**
+     * The counters of netem for one direction of the link.
+     *
+     * @param sentBytes   the bytes passed on (whole packets, with their headers)
+     * @param sentPackets the packets passed on
+     * @param dropped     the packets dropped: those that the loss or a down period of a flapping link drops, and those
+     *                    for which the queue had no room
+     */
+    public record NetemStatistics(long sentBytes, long sentPackets, long dropped) {
+        /**
+         * The share of the packets that were dropped, from 0 to 1.
+         */
+        public double lossRatio() {
+            final long total = sentPackets + dropped;
+            return total == 0 ? 0 : (double) dropped / total;
+        }
+    }
+
+    /**
+     * How many bytes the relay's established server-to-server connections to a server have had acknowledged by it: the
+     * data that the relay wrote towards that server and that arrived (each byte once, however often it was sent), on the
+     * connections that either server opened, as the kernel counts it for the relay's sockets (bytes_acked of
+     * {@code ss -ti}, in the relay's network namespace). The count of a connection starts when it is opened, with one
+     * for its SYN, and leaves the sum when it closes, so compare two readings over a period in which the connections
+     * stay open, and wait for the last data to be acknowledged before the second.
+     *
+     * The relay's own metrics (Toxiproxy's -proxy-metrics) are not used: they count a connection's bytes only when the
+     * connection closes, and the connections between the servers stay open.
+     *
+     * @param receivingDomain the domain of the server
+     * @return the number of bytes
+     * @throws IOException if a docker command cannot be run
+     * @throws InterruptedException if the thread is interrupted while waiting for a docker command
+     */
+    public static long relayedBytesTowards(final String receivingDomain) throws IOException, InterruptedException {
+        final String server = serverAddress(receivingDomain);
+        final String output = linkSidecarExec(true, "ss", "-tinH", "state", "established");
+        final Pattern endpoint = Pattern.compile("\\[?(?:::ffff:)?(\\d+\\.\\d+\\.\\d+\\.\\d+)]?:(\\d+)");
+        final Pattern acked = Pattern.compile("\\bbytes_acked:(\\d+)");
+        long total = 0;
+        boolean counted = false;
+        for (final String line : output.lines().toList()) {
+            if (!line.isEmpty() && !Character.isWhitespace(line.charAt(0))) {
+                // A socket: local and peer addresses. The relay's server-to-server sockets to a server are those on one of
+                // its listening ports, or to the server's own port.
+                final Matcher matcher = endpoint.matcher(line);
+                final List<String[]> ends = new ArrayList<>();
+                while (matcher.find()) {
+                    ends.add(new String[]{matcher.group(1), matcher.group(2)});
+                }
+                counted = ends.size() == 2 && server.equals(ends.get(1)[0])
+                        && (RELAY_PORTS.containsValue(Integer.parseInt(ends.get(0)[1])) || SERVER_PORT == Integer.parseInt(ends.get(1)[1]));
+            } else if (counted) {
+                // The socket's details; bytes_acked is left out while it is zero.
+                final Matcher matcher = acked.matcher(line);
+                if (matcher.find()) {
+                    total += Long.parseLong(matcher.group(1));
+                }
+                counted = false;
+            }
+        }
+        return total;
+    }
+
+    /**
+     * The address of the relay and of each server on the network of the federated environment, with a name for each:
+     * "relay", or the domain of the server.
+     *
+     * @return the names, by address
+     * @throws IOException if a docker command cannot be run
+     * @throws InterruptedException if the thread is interrupted while waiting for a docker command
+     */
+    public static Map<String, String> linkAddresses() throws IOException, InterruptedException {
+        requireRelay();
+        final Map<String, String> names = new LinkedHashMap<>();
+        names.put(addressOnRelayNetwork(RELAY_CONTAINER), RELAY_NAME);
+        names.put(serverAddress(XMPP1_DOMAIN), XMPP1_DOMAIN);
+        names.put(serverAddress(XMPP2_DOMAIN), XMPP2_DOMAIN);
+        return names;
+    }
+
+    /**
+     * The name that {@link #linkAddresses()} gives the relay.
+     */
+    public static final String RELAY_NAME = "relay";
+
+    /**
+     * The TCP ports of the server-to-server connections, at either end of the relay: the ports on which the relay accepts
+     * the servers' connections, and the servers' own port, to which it connects.
+     */
+    static List<Integer> serverToServerPorts() {
+        final List<Integer> ports = new ArrayList<>(new java.util.TreeSet<>(RELAY_PORTS.values()));
+        if (!ports.contains(SERVER_PORT)) {
+            ports.add(SERVER_PORT);
+        }
+        return ports;
+    }
+
+    /**
+     * Runs a command in the sidecar, which shares the relay's network namespace, starting the sidecar if it does not run.
+     *
+     * @return what the command wrote (standard output and error)
+     */
+    static String linkSidecarExec(final boolean mustSucceed, final String... command) throws IOException, InterruptedException {
+        ensureLinkSidecar();
+        final List<String> args = new ArrayList<>(List.of("exec", LINK_SIDECAR_CONTAINER));
+        args.addAll(List.of(command));
+        return docker(mustSucceed, args.toArray(new String[0]));
+    }
+
+    /**
+     * As {@link #linkSidecarExec(boolean, String...)}, without waiting for the command to end (docker exec -d).
+     */
+    static void linkSidecarExecDetached(final String... command) throws IOException, InterruptedException {
+        ensureLinkSidecar();
+        final List<String> args = new ArrayList<>(List.of("exec", "-d", LINK_SIDECAR_CONTAINER));
+        args.addAll(List.of(command));
+        docker(true, args.toArray(new String[0]));
+    }
+
+    /**
+     * Copies a file out of the sidecar.
+     */
+    static void copyFromLinkSidecar(final String path, final Path target) throws IOException, InterruptedException {
+        Files.createDirectories(target.toAbsolutePath().getParent());
+        docker(true, "cp", LINK_SIDECAR_CONTAINER + ":" + path, target.toAbsolutePath().toString());
+    }
+
+    /**
+     * Starts the sidecar in the relay's network namespace, unless it runs already.
+     */
+    static synchronized void ensureLinkSidecar() throws IOException, InterruptedException {
+        requireRelay();
+        if ("true".equals(docker(false, "inspect", "--format", "{{.State.Running}}", LINK_SIDECAR_CONTAINER))) {
+            return;
+        }
+        docker(false, "rm", "-f", LINK_SIDECAR_CONTAINER);
+        logger.info("Starting the sidecar {} in the relay's network namespace...", LINK_SIDECAR_IMAGE);
+        docker(true, "run", "-d", "--name", LINK_SIDECAR_CONTAINER, "--network", "container:" + RELAY_CONTAINER,
+                "--cap-add", "NET_ADMIN", "--cap-add", "NET_RAW", LINK_SIDECAR_IMAGE, "sleep", "infinity");
+    }
+
+    private static void requireRelay() {
+        if (relay == null) {
+            throw new IllegalStateException("The servers do not reach each other through the relay in this run, so the link between "
+                    + "them cannot be impaired or captured; set " + RELAY_PROPERTY + " to true.");
+        }
+    }
+
+    // The conditions of what reaches a server.
+    private static LinkConditions conditionsTowards(final String domain) {
+        return XMPP1_DOMAIN.equals(domain) ? towardsFirst : towardsSecond;
+    }
+
+    /**
+     * Sets the latency toxics of the link conditions on the server-to-server proxies, in place of those set before. What
+     * a server's proxy passes on upstream reaches that server; what it passes on downstream reaches the other.
+     */
+    private static void applyRelayLatency() throws IOException {
+        for (final String domain : RELAY_PORTS.keySet()) {
+            final Proxy proxy = relay.getProxy(domain);
+            for (final var toxic : proxy.toxics().getAll()) {
+                if (toxic.getName().startsWith(LINK_TOXIC)) {
+                    toxic.remove();
+                }
+            }
+            final String otherDomain = XMPP1_DOMAIN.equals(domain) ? XMPP2_DOMAIN : XMPP1_DOMAIN;
+            final Map<ToxicDirection, Duration> latencies = Map.of(
+                    ToxicDirection.UPSTREAM, conditionsTowards(domain).relayLatency(),
+                    ToxicDirection.DOWNSTREAM, conditionsTowards(otherDomain).relayLatency());
+            for (final Map.Entry<ToxicDirection, Duration> latency : latencies.entrySet()) {
+                if (!latency.getValue().isZero()) {
+                    proxy.toxics().latency(LINK_TOXIC + "latency-" + latency.getKey().name().toLowerCase(), latency.getKey(), latency.getValue().toMillis());
+                }
+            }
+        }
+    }
+
+    /**
+     * Replaces the queueing discipline of the relay's interface with one that sends what goes towards each server on the
+     * server-to-server ports through a netem of its own (a prio qdisc, whose first two bands are the two directions and
+     * whose third takes everything else, unimpaired), with the link up.
+     */
+    private static void installNetem() throws IOException, InterruptedException {
+        ensureLinkSidecar();
+        final List<String> script = new ArrayList<>();
+        script.add("tc qdisc del dev " + RELAY_INTERFACE + " root 2>/dev/null || true");
+        script.add("tc qdisc add dev " + RELAY_INTERFACE + " root handle 1: prio bands 3 priomap 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2");
+        script.add(netemCommand("add", NETEM_TOWARDS_FIRST_CLASS, NETEM_TOWARDS_FIRST_HANDLE, towardsFirst, false));
+        script.add(netemCommand("add", NETEM_TOWARDS_SECOND_CLASS, NETEM_TOWARDS_SECOND_HANDLE, towardsSecond, false));
+        for (final String domain : List.of(XMPP1_DOMAIN, XMPP2_DOMAIN)) {
+            final String address = serverAddress(domain);
+            final String flow = XMPP1_DOMAIN.equals(domain) ? NETEM_TOWARDS_FIRST_CLASS : NETEM_TOWARDS_SECOND_CLASS;
+            final String filter = "tc filter add dev " + RELAY_INTERFACE + " parent 1: protocol ip prio 1 u32 match ip dst " + address + "/32 ";
+            // The relay's connections to the server's port, and its answers on the connections that the server opened.
+            script.add(filter + "match ip dport " + SERVER_PORT + " 0xffff flowid " + flow);
+            for (final int port : new java.util.TreeSet<>(RELAY_PORTS.values())) {
+                script.add(filter + "match ip sport " + port + " 0xffff flowid " + flow);
+            }
+        }
+        docker(true, "exec", LINK_SIDECAR_CONTAINER, "sh", "-ec", String.join("\n", script));
+        netemInstalled = true;
+    }
+
+    private static String netemCommand(final String action, final String parent, final String handle, final LinkConditions conditions, final boolean down) {
+        return "tc qdisc " + action + " dev " + RELAY_INTERFACE + " parent " + parent + " handle " + handle + " netem "
+                + String.join(" ", conditions.netemParameters(down));
+    }
+
+    private static void removeNetem() throws IOException, InterruptedException {
+        docker(false, "exec", LINK_SIDECAR_CONTAINER, "tc", "qdisc", "del", "dev", RELAY_INTERFACE, "root");
+        netemInstalled = false;
+    }
+
+    /**
+     * Starts a thread for each direction whose conditions flap, which takes that direction down and up in turn.
+     */
+    private static void startFlapping() {
+        for (final String domain : List.of(XMPP1_DOMAIN, XMPP2_DOMAIN)) {
+            final LinkConditions conditions = conditionsTowards(domain);
+            if (conditions.flapping() == null) {
+                continue;
+            }
+            final boolean first = XMPP1_DOMAIN.equals(domain);
+            final String parent = first ? NETEM_TOWARDS_FIRST_CLASS : NETEM_TOWARDS_SECOND_CLASS;
+            final String handle = first ? NETEM_TOWARDS_FIRST_HANDLE : NETEM_TOWARDS_SECOND_HANDLE;
+            final Thread flapper = new Thread(() -> {
+                try {
+                    while (!Thread.currentThread().isInterrupted()) {
+                        Thread.sleep(conditions.flapping().up().toMillis());
+                        docker(true, "exec", LINK_SIDECAR_CONTAINER, "sh", "-ec", netemCommand("change", parent, handle, conditions, true));
+                        logger.info("The flapping link towards {} is down.", domain);
+                        Thread.sleep(conditions.flapping().down().toMillis());
+                        docker(true, "exec", LINK_SIDECAR_CONTAINER, "sh", "-ec", netemCommand("change", parent, handle, conditions, false));
+                        logger.info("The flapping link towards {} is up.", domain);
+                    }
+                } catch (final InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                } catch (final IOException | RuntimeException e) {
+                    logger.error("The flapping link towards {} stopped flapping.", domain, e);
+                }
+            }, "link-flapping-towards-" + domain);
+            flapper.setDaemon(true);
+            flapper.start();
+            flappers.add(flapper);
+        }
+    }
+
+    private static void stopFlapping() throws InterruptedException {
+        for (final Thread flapper : flappers) {
+            flapper.interrupt();
+        }
+        for (final Thread flapper : flappers) {
+            flapper.join(FLAPPER_STOP_TIMEOUT.toMillis());
+        }
+        flappers.clear();
+    }
+
+    /**
+     * Sets the link conditions again after the relay was restarted: the restarted relay has none of its toxics, and a new
+     * network namespace, which the sidecar must join again (and so is restarted, which ends any capture in it).
+     */
+    private static synchronized void reapplyLinkConditions() throws IOException {
+        try {
+            stopFlapping();
+            netemInstalled = false;
+            if ("true".equals(docker(false, "inspect", "--format", "{{.State.Running}}", LINK_SIDECAR_CONTAINER))) {
+                docker(true, "restart", "--time", "1", LINK_SIDECAR_CONTAINER);
+            }
+            if (!LinkConditions.NONE.equals(towardsFirst) || !LinkConditions.NONE.equals(towardsSecond)) {
+                setLinkConditions(towardsFirst, towardsSecond);
+            }
+        } catch (final InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IOException("Interrupted while setting the link conditions again", e);
+        }
+    }
+
+    // The address of a server on the network of the federated environment (that of the relay).
+    private static String serverAddress(final String domain) throws IOException, InterruptedException {
+        return addressOnRelayNetwork(container(SERVICES.get(domain)));
+    }
+
+    private static String addressOnRelayNetwork(final String container) throws IOException, InterruptedException {
+        final String address = docker(true, "inspect", "--format", "{{(index .NetworkSettings.Networks \"" + relayNetwork + "\").IPAddress}}", container);
+        if (!address.matches("\\d+\\.\\d+\\.\\d+\\.\\d+")) {
+            throw new IllegalStateException("Container " + container + " has no IPv4 address on " + relayNetwork + ": " + address);
+        }
+        return address;
     }
 
     /**
@@ -987,7 +1446,13 @@ public class FederatedTestEnvironment {
 
     private static void removeRelay() throws IOException, InterruptedException {
         componentAddress = null;
+        stopFlapping();
+        towardsFirst = LinkConditions.NONE;
+        towardsSecond = LinkConditions.NONE;
+        netemInstalled = false;
+        netemAvailable = null;
         if (isRelay()) {
+            docker(false, "rm", "-f", LINK_SIDECAR_CONTAINER);
             docker(false, "rm", "-f", RELAY_CONTAINER);
         }
     }
@@ -1078,6 +1543,12 @@ public class FederatedTestEnvironment {
             }
             pluginLoadsWhenStopped.remove(service);
         }
+        // netem tells the directions apart by the servers' addresses, which a server that started again may not keep.
+        synchronized (FederatedTestEnvironment.class) {
+            if (netemInstalled) {
+                installNetem();
+            }
+        }
     }
 
     /**
@@ -1097,16 +1568,23 @@ public class FederatedTestEnvironment {
     }
 
     private static String docker(final boolean mustSucceed, final String... args) throws IOException, InterruptedException {
+        final CommandResult result = runDocker(args);
+        if (mustSucceed && result.exitCode() != 0) {
+            throw new IllegalStateException("Command failed (exit code " + result.exitCode() + "): docker " + String.join(" ", args) + ": " + result.output());
+        }
+        return result.output();
+    }
+
+    // What a command wrote (standard output and error, trimmed) and its exit code.
+    private record CommandResult(int exitCode, String output) {}
+
+    private static CommandResult runDocker(final String... args) throws IOException, InterruptedException {
         final String[] command = new String[args.length + 1];
         command[0] = "docker";
         System.arraycopy(args, 0, command, 1, args.length);
         final Process process = new ProcessBuilder(command).redirectErrorStream(true).start();
         final String output = new String(process.getInputStream().readAllBytes()).trim();
-        final int exitCode = process.waitFor();
-        if (mustSucceed && exitCode != 0) {
-            throw new IllegalStateException("Command failed (exit code " + exitCode + "): " + String.join(" ", command) + ": " + output);
-        }
-        return output;
+        return new CommandResult(process.waitFor(), output);
     }
 
     /**

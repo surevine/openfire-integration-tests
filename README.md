@@ -251,6 +251,37 @@ writes to `target/failsafe-reports/fmuc-soak-stream-management`. With `fmuc-hold
 (`-Pfmuc-soak,fmuc-hold-and-repeat`) the soak runs with the hold-and-repeat layer switched on for both servers and
 writes to `target/failsafe-reports/fmuc-soak-hold-and-repeat`.
 
+#### Tests over an impaired link
+
+`./mvnw verify -Pfmuc-network` runs the tests tagged `fmuc-network`, and only those, in the Failsafe execution
+`fmuc-network`, in the same environment as the FMUC run (dialback, so server-to-server TLS is off). Neither the default
+run nor `-Pfmuc` runs them. It writes to `target/failsafe-reports/fmuc-network`.
+
+These tests set conditions on each direction of the link between the servers, with `LinkConditions` and
+`FederatedTestEnvironment.setLinkConditions`: a latency on the relay (a Toxiproxy latency toxic), and jitter,
+bandwidth, loss, reordering and a link that goes down and up in turn with netem (`tc netem`). netem runs in a sidecar
+container (`nicolaka/netshoot:v0.14`, with `NET_ADMIN`) that shares the relay's network namespace, and acts only on what
+leaves the relay towards a server on the server-to-server ports, so clients' connections are not affected. Bandwidth is
+set with netem because Toxiproxy's bandwidth toxic counts whole kilobytes per second and cannot express 2.4 kbit/s.
+There are presets for a satellite link, a 64 kbit/s link, a 2.4 kbit/s radio link and a flapping link.
+
+`LinkCapture` runs `tcpdump` in the same sidecar, writes a file per capture to `captures/` in the run's log directory,
+and reads it: the bytes and packets of each TCP flow, reassembled (retransmitted bytes counted once, and separately), and,
+with TLS off, the bytes split into the units of the XML stream, so that bytes can be attributed to stanzas.
+`LinkConditionsSmokeIT` proves the tools: each condition measurably changes the round-trip time, a transfer's time, or
+what is lost or reordered, in the direction it was set for, and a capture counts the bytes that the relay counts and
+finds a message in them.
+
+netem needs the kernel of the Docker host to have the `sch_netem` queueing discipline:
+
+- Docker Desktop on macOS: available (checked on Docker Desktop with the LinuxKit kernel 7.0.14, December 2026).
+- GitHub Actions' Ubuntu runners: expected to be available, not yet run. The runners use Ubuntu's Azure kernel, and
+  Ubuntu 24.04 ships `sch_netem` for it in the kernel's main modules package (`linux-modules-<version>-azure`), not in
+  the extra modules; Docker containers there use the runner's kernel.
+
+Where netem is missing, the tests that need it are skipped (`FederatedTestEnvironment.isNetemAvailable()`), and only
+latency can be set.
+
 ### Configuring Openfire Version
 
 By default, the tests will use the `latest` tag of the Openfire Docker image. You can specify a different version by setting the `OPENFIRE_TAG` environment variable:

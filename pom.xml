@@ -158,7 +158,9 @@
                          - "stream-management": a test that needs Stream Management on server-to-server connections and
                            the relay between the servers, run only in the stream-management execution;
                          - "fmuc": a test of FMUC (XEP-0289), run only in the fmuc execution of the fmuc profile, which
-                           skips these three executions.
+                           skips these three executions;
+                         - "fmuc-network": a test that impairs or captures the link between the servers, run only in the
+                           fmuc-network execution of the fmuc-network profile, which skips these three executions.
                          An untagged test runs only in the dialback execution. -->
                     <!-- The servers authenticate to each other with dialback (server-to-server TLS disabled). -->
                     <execution>
@@ -168,7 +170,7 @@
                             <goal>verify</goal>
                         </goals>
                         <configuration>
-                            <excludedGroups>stream-management,fmuc</excludedGroups>
+                            <excludedGroups>stream-management,fmuc,fmuc-network</excludedGroups>
                             <systemPropertyVariables>
                                 <openfire.it.s2s-authentication>dialback</openfire.it.s2s-authentication>
                                 <openfire.it.log-directory>${project.build.directory}/failsafe-reports/dialback</openfire.it.log-directory>
@@ -187,7 +189,7 @@
                         </goals>
                         <configuration>
                             <groups>federation</groups>
-                            <excludedGroups>stream-management,fmuc</excludedGroups>
+                            <excludedGroups>stream-management,fmuc,fmuc-network</excludedGroups>
                             <systemPropertyVariables>
                                 <openfire.it.s2s-authentication>sasl-external</openfire.it.s2s-authentication>
                                 <openfire.it.log-directory>${project.build.directory}/failsafe-reports/sasl-external</openfire.it.log-directory>
@@ -206,7 +208,7 @@
                         </goals>
                         <configuration>
                             <groups>federation</groups>
-                            <excludedGroups>fmuc</excludedGroups>
+                            <excludedGroups>fmuc,fmuc-network</excludedGroups>
                             <systemPropertyVariables>
                                 <openfire.it.s2s-authentication>sasl-external</openfire.it.s2s-authentication>
                                 <openfire.it.stream-management>true</openfire.it.stream-management>
@@ -493,6 +495,101 @@
                 <openfire.it.fmuc.reports>fmuc-hold-and-repeat</openfire.it.fmuc.reports>
                 <openfire.it.fmuc.soak.reports>fmuc-soak-hold-and-repeat</openfire.it.fmuc.soak.reports>
             </properties>
+        </profile>
+        <!-- The tests over an impaired link between the servers: ./mvnw verify -Pfmuc-network runs the tests tagged
+             fmuc-network, and only those, in an execution of their own, in the same environment as the profile fmuc
+             (FMUC on, muc2 joining muc4, dialback without TLS, the relay, the Monitoring plugin). They set conditions
+             on the link (latency on the relay; jitter, bandwidth, loss, reordering and flapping with netem, from a
+             sidecar container with NET_ADMIN in the relay's network namespace) and capture it, and take long, so
+             neither the default run nor -Pfmuc runs them. The rule tags and -Dopenfire.it.fmuc.excluded work as in
+             the FMUC run. -->
+        <profile>
+            <id>fmuc-network</id>
+            <properties>
+                <openfire.it.fmuc.network.reports>fmuc-network</openfire.it.fmuc.network.reports>
+                <monitoring-plugin.version>2.8.0</monitoring-plugin.version>
+                <openfire.it.fmuc.plugin-directory>${project.build.directory}/fmuc-plugins</openfire.it.fmuc.plugin-directory>
+                <openfire.it.fmuc.excluded>fmuc-excludes-nothing</openfire.it.fmuc.excluded>
+            </properties>
+            <build>
+                <plugins>
+                    <!-- The same copy of the Monitoring plugin as the profile fmuc (merged with it by id when both are active). -->
+                    <plugin>
+                        <groupId>org.apache.maven.plugins</groupId>
+                        <artifactId>maven-dependency-plugin</artifactId>
+                        <version>3.6.1</version>
+                        <executions>
+                            <execution>
+                                <id>fmuc-plugins</id>
+                                <phase>pre-integration-test</phase>
+                                <goals>
+                                    <goal>copy</goal>
+                                </goals>
+                                <configuration>
+                                    <artifactItems>
+                                        <artifactItem>
+                                            <groupId>org.igniterealtime.openfire.plugins</groupId>
+                                            <artifactId>monitoring</artifactId>
+                                            <version>${monitoring-plugin.version}</version>
+                                            <classifier>openfire-plugin-assembly</classifier>
+                                            <type>jar</type>
+                                            <destFileName>monitoring.jar</destFileName>
+                                        </artifactItem>
+                                    </artifactItems>
+                                    <outputDirectory>${openfire.it.fmuc.plugin-directory}</outputDirectory>
+                                </configuration>
+                            </execution>
+                        </executions>
+                    </plugin>
+                    <plugin>
+                        <groupId>org.apache.maven.plugins</groupId>
+                        <artifactId>maven-failsafe-plugin</artifactId>
+                        <executions>
+                            <execution>
+                                <id>dialback</id>
+                                <configuration>
+                                    <skipITs>true</skipITs>
+                                </configuration>
+                            </execution>
+                            <execution>
+                                <id>sasl-external</id>
+                                <configuration>
+                                    <skipITs>true</skipITs>
+                                </configuration>
+                            </execution>
+                            <execution>
+                                <id>stream-management</id>
+                                <configuration>
+                                    <skipITs>true</skipITs>
+                                </configuration>
+                            </execution>
+                            <execution>
+                                <id>fmuc-network</id>
+                                <goals>
+                                    <goal>integration-test</goal>
+                                    <goal>verify</goal>
+                                </goals>
+                                <configuration>
+                                    <groups>fmuc-network</groups>
+                                    <excludedGroups>${openfire.it.fmuc.excluded}</excludedGroups>
+                                    <systemPropertyVariables>
+                                        <!-- Dialback, with server-to-server TLS disabled, so that a capture can attribute
+                                             bytes to stanzas. -->
+                                        <openfire.it.s2s-authentication>dialback</openfire.it.s2s-authentication>
+                                        <openfire.it.s2s-relay>true</openfire.it.s2s-relay>
+                                        <openfire.it.stream-management>false</openfire.it.stream-management>
+                                        <openfire.it.fmuc>true</openfire.it.fmuc>
+                                        <openfire.it.fmuc.plugin-directory>${openfire.it.fmuc.plugin-directory}</openfire.it.fmuc.plugin-directory>
+                                        <openfire.it.log-directory>${project.build.directory}/failsafe-reports/${openfire.it.fmuc.network.reports}</openfire.it.log-directory>
+                                    </systemPropertyVariables>
+                                    <reportsDirectory>${project.build.directory}/failsafe-reports/${openfire.it.fmuc.network.reports}</reportsDirectory>
+                                    <summaryFile>${project.build.directory}/failsafe-reports/${openfire.it.fmuc.network.reports}/failsafe-summary.xml</summaryFile>
+                                </configuration>
+                            </execution>
+                        </executions>
+                    </plugin>
+                </plugins>
+            </build>
         </profile>
     </profiles>
 
