@@ -296,6 +296,16 @@ published-XEP reference node as the far side, using Openfire's default FMUC timi
 `-Pfmuc-network,fmuc-hold-and-repeat` to `fmuc-network-hold-and-repeat`, and with both, name the directory with
 `-Dopenfire.it.fmuc.network.reports=<name>`.
 
+`FmucOutageScenarioIT` runs scenarios through outages of the link, with the same default timings: a flapping link, an
+outage of two minutes as a silent loss (the relay holds everything, `holdRelayed`) and as a clean close (`cutRelay`),
+each with both far sides; and, with the second server only, a long silent outage standing in for hours (ten minutes,
+or the ISO-8601 duration `-Dopenfire.it.fmuc.network.long-outage`, under an hour), a clean close over a satellite and a
+radio link with `xmpp.server.session.initialise-timeout` at its default of 10 seconds and at 60, and one, five and ten
+room pairs, small and busy, federated over one 64 kbit/s link through a clean close. It records detection, recovery and
+repair times, what was lost or shown twice, the bytes of the catch-up, false failures and what occupants saw. The
+several-rooms scenario creates its rooms as a user (persistent, configured on their Federation pages in the admin
+console) and destroys them afterwards. The class takes about an hour.
+
 netem needs the kernel of the Docker host to have the `sch_netem` queueing discipline:
 
 - Docker Desktop on macOS: available (checked on Docker Desktop with the LinuxKit kernel 7.0.14, December 2026).
