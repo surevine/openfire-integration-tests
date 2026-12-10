@@ -296,6 +296,13 @@ published-XEP reference node as the far side, using Openfire's default FMUC timi
 `-Pfmuc-network,fmuc-hold-and-repeat` to `fmuc-network-hold-and-repeat`, and with both, name the directory with
 `-Dopenfire.it.fmuc.network.reports=<name>`.
 
+The run's server-to-server connections are not encrypted (dialback; `disable-starttls.sql` sets
+`xmpp.server.tls.policy` to disabled), so that a capture can attribute bytes to stanzas.
+`-Dopenfire.it.fmuc.network.s2s-authentication=sasl-external` runs with TLS required instead (the overlay
+`sasl-external.sql`). The results file's `s2s_tls` column then reads `on`, a capture reports only the bytes that the link
+carried (the metric `link_bytes`, recorded with every window in either setting), and every metric attributed to stanzas
+(`basis` is `stanza`) is empty.
+
 `FmucOutageScenarioIT` runs scenarios through outages of the link, with the same default timings: a flapping link, an
 outage of two minutes as a silent loss (the relay holds everything, `holdRelayed`) and as a clean close (`cutRelay`),
 each with both far sides; and, with the second server only, a long silent outage standing in for hours (ten minutes,
@@ -304,7 +311,7 @@ radio link with `xmpp.server.session.initialise-timeout` at its default of 10 se
 room pairs, small and busy, federated over one 64 kbit/s link through a clean close. It records detection, recovery and
 repair times, what was lost or shown twice, the bytes of the catch-up, false failures and what occupants saw. The
 several-rooms scenario creates its rooms as a user (persistent, configured on their Federation pages in the admin
-console) and destroys them afterwards. The class takes about an hour.
+console) and destroys them afterwards. The probes that find out whether a federation has recovered are status changes, which a room keeps no history of, so that they take no place of the messages that a repair brings across. The busy rooms (here and in `FmucLinkQualityScenarioIT`) have 50 occupants, which needs the rooms' limit of occupants (30) raised, as their owner does with the room's configuration form (`muc#roomconfig_maxusers`). The class takes about an hour.
 
 netem needs the kernel of the Docker host to have the `sch_netem` queueing discipline:
 

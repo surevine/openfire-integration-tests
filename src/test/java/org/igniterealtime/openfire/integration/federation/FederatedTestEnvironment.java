@@ -439,6 +439,16 @@ public class FederatedTestEnvironment {
     }
 
     /**
+     * Whether server-to-server connections are encrypted: {@value #S2S_AUTHENTICATION_PROPERTY} is {@code sasl-external},
+     * which requires TLS; with {@code dialback} the overlay disables it.
+     *
+     * @return {@code true} if the servers use TLS between them
+     */
+    static boolean isS2sTls() {
+        return SASL_EXTERNAL_OVERLAY.equals(s2sAuthenticationOverlay());
+    }
+
+    /**
      * Whether {@value #STREAM_MANAGEMENT_PROPERTY} enables Stream Management on server-to-server connections.
      *
      * @return {@code true} if the property is {@code true}

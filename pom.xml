@@ -480,6 +480,7 @@
             <id>fmuc-network</id>
             <properties>
                 <openfire.it.fmuc.network.reports>fmuc-network</openfire.it.fmuc.network.reports>
+                <openfire.it.fmuc.network.s2s-authentication>dialback</openfire.it.fmuc.network.s2s-authentication>
                 <openfire.it.fmuc.stream-management>false</openfire.it.fmuc.stream-management>
                 <openfire.it.fmuc.hold-and-repeat>false</openfire.it.fmuc.hold-and-repeat>
                 <openfire.it.fmuc.layer-excluded>fmuc-excludes-nothing</openfire.it.fmuc.layer-excluded>
@@ -550,8 +551,9 @@
                                     <excludedGroups>(${openfire.it.fmuc.excluded}) | ${openfire.it.fmuc.layer-excluded}</excludedGroups>
                                     <systemPropertyVariables>
                                         <!-- Dialback, with server-to-server TLS disabled, so that a capture can attribute
-                                             bytes to stanzas. -->
-                                        <openfire.it.s2s-authentication>dialback</openfire.it.s2s-authentication>
+                                             bytes to stanzas; -Dopenfire.it.fmuc.network.s2s-authentication=sasl-external
+                                             runs with TLS, when a capture reports only the bytes that the link carried. -->
+                                        <openfire.it.s2s-authentication>${openfire.it.fmuc.network.s2s-authentication}</openfire.it.s2s-authentication>
                                         <openfire.it.s2s-relay>true</openfire.it.s2s-relay>
                                         <openfire.it.stream-management>${openfire.it.fmuc.stream-management}</openfire.it.stream-management>
                                         <openfire.it.fmuc>true</openfire.it.fmuc>

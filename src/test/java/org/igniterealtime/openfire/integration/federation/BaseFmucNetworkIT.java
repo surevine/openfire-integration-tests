@@ -1,12 +1,17 @@
 package org.igniterealtime.openfire.integration.federation;
 
 import org.igniterealtime.openfire.integration.federation.FmucMetrics.Metric;
+import org.jivesoftware.smack.AbstractXMPPConnection;
 import org.jivesoftware.smack.packet.Presence;
+import org.jivesoftware.smackx.muc.MultiUserChat;
+import org.jivesoftware.smackx.muc.MultiUserChatManager;
+import org.jivesoftware.smackx.xdata.form.FillableForm;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.TestInfo;
+import org.jxmpp.jid.impl.JidCreate;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -33,8 +38,8 @@ import static org.igniterealtime.openfire.integration.federation.FederatedTestEn
  * <li>link conditions per test ({@link #setConditions}), cleared after it, with the scenario's tests skipped where the
  * conditions need netem and the Docker host has none;</li>
  * <li>a capture of the link over a period ({@link #startWindow}, {@link Window#end()}), which gives the units of the
- * stanzas that crossed (server-to-server TLS is off), and the packets that the link dropped and the bytes it carried
- * again;</li>
+ * stanzas that crossed (where server-to-server TLS is off; with it on, only the bytes the link carried), and the
+ * packets that the link dropped and the bytes it carried again;</li>
  * <li>marked messages and status changes, sent by an occupant and timed when an occupant on the other side receives them
  * ({@link #watch}, {@link #sendMessage}, {@link #sendStatus}, {@link #awaitSeen}), also by and at an occupant of a room
  * of the published-XEP reference node ({@link PublishedXepNode}) in place of the far server;</li>
@@ -69,12 +74,36 @@ public abstract class BaseFmucNetworkIT extends BaseFmucIT {
     private final List<Window> openWindows = new ArrayList<>();
     private final List<Watch> watches = new ArrayList<>();
     private int captureNumber;
+    private final List<RoomOfAServer> roomsWithRaisedLimit = new ArrayList<>();
     private final java.util.concurrent.atomic.AtomicInteger keyNumber = new java.util.concurrent.atomic.AtomicInteger();
 
     // The number that makes a key unique within the test. A key ends in a full stop, so that no key is contained in another
     // ("m1." is not in "m10.") when the capture's stanzas are searched for it.
     private int nextKeyNumber() {
         return keyNumber.incrementAndGet();
+    }
+
+    // Openfire's default limit of occupants of a room, which the rooms of the environment have.
+    protected static final int DEFAULT_OCCUPANT_LIMIT = 30;
+
+    private record RoomOfAServer(int port, String domain, String room) {
+    }
+
+    /**
+     * Raises the limit of occupants of a room (30 by default, which a room of 50 occupants exceeds) by the room's
+     * configuration form, as its owner (the administrator) would, and sets it back after the test.
+     */
+    protected void raiseOccupantLimit(final int port, final String domain, final String room, final int limit) throws Exception {
+        roomsWithRaisedLimit.add(new RoomOfAServer(port, domain, room));
+        setOccupantLimit(port, domain, room, limit);
+    }
+
+    private void setOccupantLimit(final int port, final String domain, final String room, final int limit) throws Exception {
+        final AbstractXMPPConnection owner = connect(port, domain, "admin", ADMIN_PASSWORD);
+        final MultiUserChat muc = MultiUserChatManager.getInstanceFor(owner).getMultiUserChat(JidCreate.entityBareFrom(room));
+        final FillableForm form = muc.getConfigurationForm().getFillableForm();
+        form.setAnswer("muc#roomconfig_maxusers", Integer.toString(limit));
+        muc.sendConfigurationForm(form);
     }
 
     /**
@@ -109,6 +138,14 @@ public abstract class BaseFmucNetworkIT extends BaseFmucIT {
                 restoreRelay();
                 clearLinkConditions();
             }
+            for (final RoomOfAServer room : List.copyOf(roomsWithRaisedLimit)) {
+                try {
+                    setOccupantLimit(room.port(), room.domain(), room.room(), DEFAULT_OCCUPANT_LIMIT);
+                } catch (Exception e) {
+                    logger.warn("Could not set the occupant limit of {} back to {}.", room.room(), DEFAULT_OCCUPANT_LIMIT, e);
+                }
+            }
+            roomsWithRaisedLimit.clear();
         }
     }
 
@@ -196,14 +233,16 @@ public abstract class BaseFmucNetworkIT extends BaseFmucIT {
             final List<LinkCapture.Unit> units = new ArrayList<>();
             long retransmitted = 0;
             long outOfOrder = 0;
+            long streamBytes = 0;
             for (final String domain : List.of(XMPP1_DOMAIN, XMPP2_DOMAIN)) {
                 units.addAll(result.unitsTowards(domain));
+                streamBytes += result.payloadBytesTowards(domain);
                 for (final LinkCapture.Flow flow : result.towards(domain)) {
                     retransmitted += flow.retransmittedBytes();
                     outOfOrder += flow.outOfOrderSegments();
                 }
             }
-            return new Outcome(name, units, dropped, retransmitted, outOfOrder);
+            return new Outcome(name, units, dropped, retransmitted, outOfOrder, streamBytes);
         }
     }
 
@@ -211,13 +250,17 @@ public abstract class BaseFmucNetworkIT extends BaseFmucIT {
      * What a window saw of the link.
      *
      * @param name               the window's name
-     * @param units              the units of the XML streams that the relay passed on, towards both servers
+     * @param units              the units of the XML streams that the relay passed on, towards both servers (none where
+     *                           server-to-server connections are encrypted)
      * @param packetsDropped     the packets that netem dropped in the period (loss, down periods, queue overflow on a narrow
      *                           link; packets, not stanzas)
      * @param retransmittedBytes the bytes of the streams that the capture saw more than once (not stanzas)
      * @param outOfOrderSegments the segments that arrived below the highest sequence number already seen
+     * @param streamBytes        the bytes of the streams that the relay passed on towards both servers, each counted once,
+     *                           whatever they held
      */
-    protected record Outcome(String name, List<LinkCapture.Unit> units, long packetsDropped, long retransmittedBytes, long outOfOrderSegments) {
+    protected record Outcome(String name, List<LinkCapture.Unit> units, long packetsDropped, long retransmittedBytes, long outOfOrderSegments,
+                             long streamBytes) {
     }
 
     // ---- Marked messages and status changes ----
@@ -408,8 +451,9 @@ public abstract class BaseFmucNetworkIT extends BaseFmucIT {
     }
 
     /**
-     * Sends a marked message every interval until a watcher has seen one sent after a time, or the timeout passes, and
-     * returns the recovery time from then (see {@link FmucMetrics#recoveryTime}).
+     * Sends a marked status change every interval until a watcher has seen one sent after a time, or the timeout passes,
+     * and returns the recovery time from then (see {@link FmucMetrics#recoveryTime}). A status change is the probe because
+     * a room keeps no history of it, so the probes do not take the places of the messages that a repair brings across.
      *
      * @param since when the link was restored
      */
@@ -418,14 +462,14 @@ public abstract class BaseFmucNetworkIT extends BaseFmucIT {
         final Sent probes = new Sent();
         final Instant deadline = Instant.now().plus(timeout);
         while (Instant.now().isBefore(deadline)) {
-            sendMessage(sender, probes, 0);
+            sendStatus(sender, probes);
             Thread.sleep(interval.toMillis());
-            final Optional<Duration> recovery = FmucMetrics.recoveryTime(since, probes.at, receiver.bodies);
+            final Optional<Duration> recovery = FmucMetrics.recoveryTime(since, probes.at, receiver.statuses);
             if (recovery.isPresent()) {
                 return recovery;
             }
         }
-        return FmucMetrics.recoveryTime(since, probes.at, receiver.bodies);
+        return FmucMetrics.recoveryTime(since, probes.at, receiver.statuses);
     }
 
     // ---- Interruptions found in the servers' logs ----
@@ -459,11 +503,13 @@ public abstract class BaseFmucNetworkIT extends BaseFmucIT {
      * Records metrics of this scenario in the results file.
      *
      * @param configuration what this scenario varies, such as "2 rooms"; empty if nothing
-     * @param values        the value of each metric (NaN where it could not be measured)
+     * @param values        the value of each metric (NaN where it could not be measured); a value attributed to stanzas
+     *                      is recorded as NaN where server-to-server connections are encrypted
      */
     protected void record(final String configuration, final Map<Metric, Double> values) throws IOException {
         final List<FmucMetrics.Row> rows = new ArrayList<>();
-        values.forEach((metric, value) -> rows.add(new FmucMetrics.Row(scenario, configuration, conditionsLabel(), metric, value)));
+        values.forEach((metric, value) -> rows.add(new FmucMetrics.Row(scenario, configuration, conditionsLabel(), metric,
+                FmucMetrics.valueFor(RUN_HEADER, metric, value))));
         FmucMetrics.append(metricsFile(), RUN_HEADER, rows);
         logger.info("Recorded for {} ({}), {}: {}", scenario, configuration, conditionsLabel(), values);
     }
@@ -504,6 +550,7 @@ public abstract class BaseFmucNetworkIT extends BaseFmucIT {
         if (!statusKeys.isEmpty()) {
             values.put(Metric.BYTES_PER_STATUS_CHANGE, FmucMetrics.bytesPerOperation(outcome.units(), statusKeys));
         }
+        values.put(Metric.LINK_BYTES, (double) outcome.streamBytes());
         values.put(Metric.LINK_PACKETS_DROPPED, (double) outcome.packetsDropped());
         values.put(Metric.LINK_RETRANSMITTED_BYTES, (double) outcome.retransmittedBytes());
         values.put(Metric.LINK_OUT_OF_ORDER_SEGMENTS, (double) outcome.outOfOrderSegments());

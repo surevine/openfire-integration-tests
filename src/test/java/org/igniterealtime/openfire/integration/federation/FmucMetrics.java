@@ -91,6 +91,8 @@ public final class FmucMetrics {
         OCCUPANT_LEAVES("leaves", Basis.CLIENT),
         /** Times an occupant saw an occupant that had left join again. */
         OCCUPANT_REJOINS("rejoins", Basis.CLIENT),
+        /** Bytes of the TCP stream that the link carried in a period, both directions, each counted once, whatever they held; with or without encryption. */
+        LINK_BYTES("bytes", Basis.LINK),
         /** TCP packets that the link dropped (netem's drops: loss, down periods and queue overflow on a narrow link), not stanzas. */
         LINK_PACKETS_DROPPED("packets", Basis.LINK),
         /** Bytes of the TCP stream that were captured more than once on the link (retransmissions), not stanzas. */
@@ -152,7 +154,7 @@ public final class FmucMetrics {
      * @param openfireSha       the commit that the tag names, or the tag itself where it names none
      * @param streamManagement  whether servers use Stream Management (XEP-0198) between them
      * @param holdAndRepeat     whether the hold-and-repeat layer of FMUC is on
-     * @param tls               whether server-to-server connections are encrypted (off where stanzas are attributed)
+     * @param tls               whether server-to-server connections are encrypted (stanzas are attributed only where they are not)
      */
     public record RunHeader(String runId, String openfireImageTag, String openfireSha, boolean streamManagement,
                             boolean holdAndRepeat, boolean tls) {
@@ -162,7 +164,8 @@ public final class FmucMetrics {
         public static RunHeader ofEnvironment() {
             final String tag = System.getenv("OPENFIRE_TAG");
             return new RunHeader(UUID.randomUUID().toString(), tag == null || tag.isBlank() ? "latest" : tag.trim(),
-                    shaOfTag(tag), FederatedTestEnvironment.isStreamManagement(), FederatedTestEnvironment.isFmucHoldAndRepeat(), false);
+                    shaOfTag(tag), FederatedTestEnvironment.isStreamManagement(), FederatedTestEnvironment.isFmucHoldAndRepeat(),
+                    FederatedTestEnvironment.isS2sTls());
         }
     }
 
@@ -262,6 +265,14 @@ public final class FmucMetrics {
         }
         rows.forEach(row -> lines.add(csvLine(header, row)));
         Files.write(file, (String.join("\n", lines) + "\n").getBytes(StandardCharsets.UTF_8), StandardOpenOption.CREATE, StandardOpenOption.APPEND);
+    }
+
+    /**
+     * The value to record for a metric: what was measured, except that a value attributed to stanzas is not measured
+     * where the link is encrypted (the capture cannot read the stanzas), so it is {@code NaN}.
+     */
+    public static double valueFor(final RunHeader header, final Metric metric, final double value) {
+        return header.tls() && metric.basis() == Basis.STANZA ? Double.NaN : value;
     }
 
     // ---- Bytes, from the capture ----

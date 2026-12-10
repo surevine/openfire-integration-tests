@@ -7,6 +7,7 @@ import org.jivesoftware.smackx.muc.MucEnterConfiguration;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Assertions;
+import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Tag;
@@ -79,10 +80,11 @@ public class FmucLinkQualityScenarioIT extends BaseFmucNetworkIT {
     private static final int HIGH_LATENCY_MESSAGES = 10;
     private static final Duration HIGH_LATENCY_INTERVAL = Duration.ofSeconds(1);
 
-    // A busy room on a 64 kbit/s link: 26 occupants (25 on the far side, as many as the room admits with the near
-    // side's user, within its default limit of 30), the far room's full history (25 messages, the room's default), a
-    // join, then a burst of messages both ways, four a second in all, and ten status changes at once.
-    private static final int BUSY_OCCUPANTS = 25;
+    // A busy room on a 64 kbit/s link: 50 occupants (49 on the far side and the near side's user, as in the cost floor),
+    // the far room's full history (25 messages, the room's default), a join, then a burst of messages both ways, four a
+    // second in all, and ten status changes at once. A room admits 30 occupants unless its limit is raised.
+    private static final int BUSY_OCCUPANTS = 49;
+    private static final int BUSY_OCCUPANT_LIMIT = 100;
     private static final int BUSY_HISTORY = 25;
     private static final int BUSY_MESSAGES = 20;
     private static final Duration BUSY_INTERVAL = Duration.ofMillis(500);
@@ -228,7 +230,7 @@ public class FmucLinkQualityScenarioIT extends BaseFmucNetworkIT {
     }
 
     /**
-     * A busy room on a 64 kbit/s link (150 ms each way, 20 ms of jitter, 0.5% loss): the join of a room of 26
+     * A busy room on a 64 kbit/s link (150 ms each way, 20 ms of jitter, 0.5% loss): the join of a room of 50
      * completes within the join timeout, and a burst of messages and status changes is delivered while the link queues
      * it, with no interruption of federation and no occupant shown leaving.
      */
@@ -238,6 +240,12 @@ public class FmucLinkQualityScenarioIT extends BaseFmucNetworkIT {
     @Tag("fmuc-xep-C12")
     @DisplayName("C2, C12: a busy room on a 64 kbit/s link joins and keeps its traffic without looking failed")
     void busyRoomOnANarrowLink(final Peer peer) throws Exception {
+        if (peer == Peer.OPENFIRE) {
+            raiseOccupantLimit(XMPP1_PORT, XMPP1_DOMAIN, FEDERATED_ROOM_1, BUSY_OCCUPANT_LIMIT);
+            raiseOccupantLimit(XMPP2_PORT, XMPP2_DOMAIN, FEDERATED_ROOM_2, BUSY_OCCUPANT_LIMIT);
+        } else {
+            raiseOccupantLimit(XMPP1_PORT, XMPP1_DOMAIN, UNFEDERATED_ROOM_1, BUSY_OCCUPANT_LIMIT);
+        }
         final FarSide far = farSide(peer, BUSY_OCCUPANTS, BUSY_HISTORY, true);
 
         setConditions(LinkConditions.NARROWBAND_64K);
@@ -322,6 +330,7 @@ public class FmucLinkQualityScenarioIT extends BaseFmucNetworkIT {
      */
     @Test
     void referenceNodeTrafficCrossesTheImpairedLinkOnce() throws Exception {
+        Assumptions.assumeFalse(isS2sTls(), "The count of what crosses the link is of stanzas, which a capture reads only with server-to-server TLS off");
         final NodeFarSide far = (NodeFarSide) farSide(Peer.PUBLISHED_XEP_NODE, 1, 0, false);
         final Join join = joinOverTheLink(far, JOIN_TIMEOUT);
         Assertions.assertTrue(join.time().isPresent(), "muc1 did not federate with the reference node over a healthy link, so the test could not show anything.");

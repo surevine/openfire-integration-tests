@@ -37,7 +37,7 @@ import java.util.stream.Collectors;
  * stream element), the whitespace between them (such as keepalives) and the end of the stream. A flow that the capture
  * joined after its connection was opened is read as if it starts between two top-level elements; when the capture
  * started part-way through one, or a gap in the sequence numbers leaves bytes out, the bytes up to the next point at
- * which the stream can be read again are a fragment. With TLS, the units are meaningless, but the byte counts hold.
+ * which the stream can be read again are a fragment. With TLS (sasl-external) a capture does not split them: the flows have no units, and the byte counts hold.
  */
 public final class LinkCapture {
     private static final Logger logger = LoggerFactory.getLogger(LinkCapture.class);
@@ -126,7 +126,7 @@ public final class LinkCapture {
         final Path file = directory.resolve(name + ".pcap");
         FederatedTestEnvironment.copyFromLinkSidecar(sidecarFile, file);
         final String report = FederatedTestEnvironment.linkSidecarExec(false, "cat", sidecarLog);
-        final Result result = read(file, FederatedTestEnvironment.linkAddresses());
+        final Result result = read(file, FederatedTestEnvironment.linkAddresses(), !FederatedTestEnvironment.isS2sTls());
         logger.info("Captured the link between the servers to {} (tcpdump: {}):\n{}", file, report.replace('\n', ' '), result.summary());
         return result;
     }
@@ -140,6 +140,20 @@ public final class LinkCapture {
      * @throws IOException if the file cannot be read, or is not a pcap file of a link type that this reads
      */
     public static Result read(final Path file, final Map<String, String> names) throws IOException {
+        return read(file, names, true);
+    }
+
+    /**
+     * Reads a capture file (pcap, as tcpdump writes it).
+     *
+     * @param file          the file
+     * @param names         a name for each IPv4 address, for the endpoints of the flows; an address without one is named by itself
+     * @param splitIntoUnits whether to split each flow's bytes into the units of an XML stream; false where the stream is
+     *                      encrypted, when the flows have no units and only the byte counts hold
+     * @return the flows that the file holds
+     * @throws IOException if the file cannot be read, or is not a pcap file of a link type that this reads
+     */
+    public static Result read(final Path file, final Map<String, String> names, final boolean splitIntoUnits) throws IOException {
         final ByteBuffer buffer = ByteBuffer.wrap(Files.readAllBytes(file));
         if (buffer.remaining() < 24) {
             throw new IOException(file + " is not a pcap file: it is shorter than the file header");
@@ -167,7 +181,7 @@ public final class LinkCapture {
             readPacket(buffer, packet, capturedLength, originalLength, linkType, names, flows);
             position = packet + capturedLength;
         }
-        return new Result(file, flows.values().stream().map(FlowBuilder::build).toList());
+        return new Result(file, flows.values().stream().map(flow -> flow.build(splitIntoUnits)).toList());
     }
 
     private static void readPacket(final ByteBuffer buffer, final int start, final int length, final int originalLength, final int linkType,
@@ -386,7 +400,7 @@ public final class LinkCapture {
             }
         }
 
-        Flow build() {
+        Flow build(final boolean splitIntoUnits) {
             final List<Segment> segments = new ArrayList<>();
             long highest = Long.MIN_VALUE;
             long outOfOrder = 0;
@@ -434,7 +448,7 @@ public final class LinkCapture {
                 runs.add(run.toByteArray());
             }
             final List<Unit> units = new ArrayList<>();
-            for (int i = 0; i < runs.size(); i++) {
+            for (int i = 0; splitIntoUnits && i < runs.size(); i++) {
                 units.addAll(XmlStreamUnits.split(runs.get(i), runStartsAtStreamStart.get(i)));
             }
             return new Flow(source, destination, packets, frameBytes, unique, total - unique, outOfOrder, missing, List.copyOf(units));

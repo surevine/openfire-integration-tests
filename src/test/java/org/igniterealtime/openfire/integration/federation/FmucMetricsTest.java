@@ -166,6 +166,19 @@ class FmucMetricsTest {
     }
 
     @Test
+    void stanzaBasedValuesAreDroppedWhereTheLinkIsEncrypted() {
+        final FmucMetrics.RunHeader plain = new FmucMetrics.RunHeader("run-1", "latest", "latest", false, false, false);
+        final FmucMetrics.RunHeader encrypted = new FmucMetrics.RunHeader("run-2", "latest", "latest", false, false, true);
+
+        assertEquals(572.0, FmucMetrics.valueFor(plain, Metric.BYTES_PER_MESSAGE, 572.0));
+        assertTrue(Double.isNaN(FmucMetrics.valueFor(encrypted, Metric.BYTES_PER_MESSAGE, 572.0)));
+        assertTrue(Double.isNaN(FmucMetrics.valueFor(encrypted, Metric.JOIN_REQUESTS, 1.0)));
+        assertEquals(4.0, FmucMetrics.valueFor(encrypted, Metric.MESSAGES_LOST, 4.0), "what clients saw does not depend on encryption");
+        assertEquals(90_000.0, FmucMetrics.valueFor(encrypted, Metric.LINK_BYTES, 90_000.0), "the link's own bytes do not either");
+        assertEquals(FmucMetrics.Basis.LINK, Metric.LINK_BYTES.basis());
+    }
+
+    @Test
     void appendingWritesTheColumnNamesOnceAndEveryRow(@TempDir final Path directory) throws Exception {
         final Path file = directory.resolve("logs").resolve(FmucMetrics.FILE_NAME);
         final FmucMetrics.RunHeader header = new FmucMetrics.RunHeader("run-1", "latest", "latest", false, false, false);

@@ -158,6 +158,9 @@ public class FmucOutageScenarioIT extends BaseFmucNetworkIT {
     // looks failed.
     private static final Duration SETTLE = Duration.ofSeconds(15);
 
+    // The limit of occupants of a room of the busy size (the default is 30).
+    private static final int RAISED_OCCUPANT_LIMIT = 100;
+
     // The state that a room's Federation page shows for a federation that has formed.
     private static final String FEDERATED = "Federated";
 
@@ -223,7 +226,7 @@ public class FmucOutageScenarioIT extends BaseFmucNetworkIT {
      */
     enum RoomSize {
         SMALL(4, 2),
-        BUSY(25, 10);
+        BUSY(49, 10);
 
         private final int farOccupants;
         private final int outageMessages;
@@ -596,8 +599,8 @@ public class FmucOutageScenarioIT extends BaseFmucNetworkIT {
      * @param restoredAt             when the link was restored
      * @param toFar                  the messages said on the near side during the outage
      * @param toNear                 the messages said on the far side during the outage
-     * @param probes                 the messages that the near side sent after the restoration to find out whether the
-     *                               federation had recovered
+     * @param probes                 the status changes that the near side made after the restoration to find out whether
+     *                               the federation had recovered (a room keeps no history of them)
      * @param recovery               from the restoration to the first probe being seen on the far side
      * @param repair                 from the restoration to the last message said during the outage being seen on the
      *                               other side, if all were
@@ -664,9 +667,11 @@ public class FmucOutageScenarioIT extends BaseFmucNetworkIT {
         final Instant deadline = restoredAt.plus(RECOVERY_WAIT);
         Optional<Duration> recovery = Optional.empty();
         while (recovery.isEmpty() && Instant.now().isBefore(deadline)) {
-            sendMessage(near, probes, 0);
+            // A status change, which a room keeps no history of, so that the probes do not take the places of the messages
+            // said during the outage that the repair brings across.
+            sendStatus(near, probes);
             Thread.sleep(RECOVERY_PROBE_INTERVAL.toMillis());
-            recovery = FmucMetrics.recoveryTime(restoredAt, probes.at, farWatch.bodies);
+            recovery = FmucMetrics.recoveryTime(restoredAt, probes.at, farWatch.statuses);
         }
         awaitSeen(farWatch, toFar, false, remaining(deadline));
         awaitSeen(nearWatch, toNear, false, remaining(deadline));
@@ -713,8 +718,8 @@ public class FmucOutageScenarioIT extends BaseFmucNetworkIT {
         record(configuration, Map.of(Metric.FALSE_FAILURES, (double) falseFailures));
         recordOccupantChanges(configuration);
 
-        // What the history can no longer hold: the near room also holds the probes sent after the restoration.
-        final int nearAllowance = Math.max(0, run.toFar().keys().size() + run.probes().keys().size() - ROOM_HISTORY);
+        // What the history can no longer hold: the messages said during the outage beyond the room's history.
+        final int nearAllowance = Math.max(0, run.toFar().keys().size() - ROOM_HISTORY);
         final int farAllowance = Math.max(0, run.toNear().keys().size() - ROOM_HISTORY);
         final List<Executable> expectations = new ArrayList<>();
         expectations.add(() -> Assertions.assertTrue(run.recovery().isPresent(), "The federation must resume without an administrator after "
@@ -822,8 +827,8 @@ public class FmucOutageScenarioIT extends BaseFmucNetworkIT {
         for (int i = 0; i < pairs; i++) {
             final String nearRoom = ROOM_NAME + id + "-" + i + "@conference." + XMPP1_DOMAIN;
             final String farRoom = ROOM_NAME + id + "-" + i + "@conference." + XMPP2_DOMAIN;
-            createPersistentRoom(nearOwner, XMPP1_DOMAIN, nearRoom, USER_2);
-            createPersistentRoom(farOwner, XMPP2_DOMAIN, farRoom, USER_3);
+            createPersistentRoom(nearOwner, XMPP1_DOMAIN, nearRoom, USER_2, size);
+            createPersistentRoom(farOwner, XMPP2_DOMAIN, farRoom, USER_3, size);
             final AdminConsole.SaveResult saved = CONSOLE_2.saveRoomFederation(farRoom, true, null, List.of(nearRoom));
             Assertions.assertTrue(saved.saved(), "The far room's Federation page did not save: " + saved.pageText());
             CONSOLE_1.setRoomFederation(nearRoom, true, farRoom);
@@ -868,13 +873,17 @@ public class FmucOutageScenarioIT extends BaseFmucNetworkIT {
     /**
      * Creates a room as its owner, makes it persistent, so that it stays when the owner leaves, and leaves it.
      */
-    private void createPersistentRoom(final AbstractXMPPConnection owner, final String domain, final String room, final String ownerUser)
-            throws Exception {
+    private void createPersistentRoom(final AbstractXMPPConnection owner, final String domain, final String room, final String ownerUser,
+                                      final RoomSize size) throws Exception {
         final MultiUserChat muc = MultiUserChatManager.getInstanceFor(owner).getMultiUserChat(JidCreate.entityBareFrom(room));
         createdRooms.add(new CreatedRoom(domain, room, ownerUser));
         muc.create(Resourcepart.from(ownerUser + "-owner"));
         final FillableForm form = muc.getConfigurationForm().getFillableForm();
         form.setAnswer("muc#roomconfig_persistentroom", true);
+        if (size.farOccupants + 1 > DEFAULT_OCCUPANT_LIMIT) {
+            // A room admits 30 occupants unless its limit is raised; every occupant of the far room is in the near room too.
+            form.setAnswer("muc#roomconfig_maxusers", Integer.toString(RAISED_OCCUPANT_LIMIT));
+        }
         muc.sendConfigurationForm(form);
         muc.leave();
     }
