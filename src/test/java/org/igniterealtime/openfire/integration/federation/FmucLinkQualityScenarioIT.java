@@ -36,7 +36,7 @@ import static org.igniterealtime.openfire.integration.federation.FederatedTestEn
  * Each scenario is run with the far side played by the second Openfire server (muc2 on the first server joins muc4) and
  * by the reference node that follows only the published XEP ({@link PublishedXepNode}; muc1 on the first server joins a
  * room of the node), so that what goes wrong can be told apart as the XEP's or the implementation's. Stream Management
- * and the hold-and-repeat layer are those of the run (the profiles fmuc-stream-management and fmuc-hold-and-repeat).
+ * is that of the run (the profile fmuc-stream-management).
  *
  * A link that stays up must not look like a failure: no server logs an interruption of federation, no occupant is shown
  * leaving, and every message and status change arrives, once. A join completes, within the join timeout. That is what

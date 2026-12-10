@@ -749,7 +749,6 @@ public class FmucJoinedNodeWireIT extends BaseFmucWireIT {
     @Tag("fmuc-R56")
     @Tag("fmuc-R57")
     @Tag("fmuc-R48")
-    @Tag("fmuc-without-hold-and-repeat")
     void unansweredProbeInterruptsTheFederationWithoutVisibleChange() throws Exception {
         joinAsNode();
         final int presencesBefore = member.presences.size();
@@ -784,7 +783,6 @@ public class FmucJoinedNodeWireIT extends BaseFmucWireIT {
     @Tag("fmuc-R35")
     @Tag("fmuc-R36")
     @Tag("fmuc-needs-R56")
-    @Tag("fmuc-without-hold-and-repeat")
     void interruptedNodeThatJoinsAgainIsSentWhatItAsksForAndSeenWithoutChange() throws Exception {
         joinAsNode();
         final int presencesBefore = member.presences.size();
@@ -876,42 +874,5 @@ public class FmucJoinedNodeWireIT extends BaseFmucWireIT {
                         "A ping from a bare address to a room that does not exist is answered with 'item-not-found': " + received()),
                 () -> Assertions.assertTrue(refusal.isPresent(), "A join request addressed to a room that does not exist is answered with a refusal from that room's address: " + received()),
                 () -> Assertions.assertTrue(notice.isPresent(), "Any other FMUC stanza for a room that does not exist is answered with an end notice from it: " + received()));
-    }
-
-    // --- R73 to R75: hold and repeat --------------------------------------------------------------------------------
-
-    @Test
-    @Tag("fmuc-R73")
-    @Tag("fmuc-R74")
-    @Tag("fmuc-R75")
-    @Tag("fmuc-hold-and-repeat")
-    void withHoldAndRepeatAShortFailureIsRepairedByRepeatingWhatWasHeld() throws Exception {
-        undo.add(() -> CONSOLE_1.setSystemProperty(HOLD_AND_REPEAT_PROPERTY, HOLD_AND_REPEAT_OF_THE_RUN));
-        CONSOLE_1.setSystemProperty(HOLD_AND_REPEAT_PROPERTY, "true");
-        joinAsNode();
-        final int presencesBefore = member.presences.size();
-        node.answerPings(FakeFmucNode.PingAnswer.NONE);
-        member.room.sendMessage(prefix + "before-the-failure");
-        Assertions.assertTrue(awaitFrom(FEDERATED_ROOM_1, FakeFmucNode::isPing, CONFIRM_DELAY.plus(WIRE_TIMEOUT)).isPresent(), "No probe followed the message, so the test could not show anything: " + received());
-
-        // The probe times out, and the link becomes Unconfirmed. It is probed again after the initial retry interval and
-        // then after twice that, so the node must answer the second of those probes for the link to recover within the
-        // link timeout (R74): it starts to answer once the first has gone unanswered.
-        Thread.sleep(PROBE_TIMEOUT.plusSeconds(1).toMillis());
-        node.forgetReceived();
-        final String held = prefix + "held-while-unconfirmed";
-        member.room.sendMessage(held);
-        Thread.sleep(RETRY_INITIAL.plusSeconds(1).toMillis());
-        final boolean sentWhileUnconfirmed = !receivedFrom(FEDERATED_ROOM_1, stanza -> isGroupchatWithBody(stanza, held)).isEmpty();
-
-        node.answerPings(FakeFmucNode.PingAnswer.RESULT);
-        final Optional<Stanza> repeated = awaitFrom(FEDERATED_ROOM_1, stanza -> isGroupchatWithBody(stanza, held), LINK_TIMEOUT.plus(WIRE_TIMEOUT));
-        Thread.sleep(LINK_TIMEOUT.toMillis());
-
-        Assertions.assertAll(
-                () -> Assertions.assertFalse(sentWhileUnconfirmed, "While the link is Unconfirmed the node sends nothing but probes, and holds new stanzas."),
-                () -> Assertions.assertTrue(repeated.isPresent(), "When a probe is answered while the link is Unconfirmed, the held stanzas are sent: " + received()),
-                () -> Assertions.assertTrue(receivedFrom(FEDERATED_ROOM_1, FakeFmucNode::isEndNotice).isEmpty(), "The federation is not ended: " + received()),
-                () -> Assertions.assertTrue(member.seesOccupant(nodeNickname) && !sawLeaveSince(member, nodeNickname, presencesBefore), "Occupants see no change, also after the link timeout has passed since the failure."));
     }
 }

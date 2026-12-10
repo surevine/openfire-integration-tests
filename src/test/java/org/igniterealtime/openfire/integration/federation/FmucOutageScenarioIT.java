@@ -51,8 +51,8 @@ import static org.igniterealtime.openfire.integration.federation.FederatedTestEn
  * federation: once Openfire has found the link failed, the node takes Openfire's join request as one more occupant and
  * does not answer it, and nothing said while the link was down is sent later, so after an outage that Openfire noticed
  * it does not recover. The scenarios that only make that outage longer or slower (the long outage and the outage over
- * a slow link), and the several rooms, are therefore run with the second Openfire server only. Stream Management and
- * the hold-and-repeat layer are those of the run.
+ * a slow link), and the several rooms, are therefore run with the second Openfire server only. Stream Management is
+ * that of the run.
  *
  * Two kinds of outage. In a silent loss the relay holds everything that it relays, without closing any connection
  * ({@link FederatedTestEnvironment#holdRelayed}), as a network that stops carrying traffic does; when the outage ends

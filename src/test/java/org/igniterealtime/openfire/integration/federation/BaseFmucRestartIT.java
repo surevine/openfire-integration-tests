@@ -271,16 +271,14 @@ public abstract class BaseFmucRestartIT extends BaseFmucIT {
     /**
      * Whether the survivor's Federation page shows what the profile expects once the link timeout has passed: the
      * federation is no longer standing. A joining room goes on retrying (R14, R59), so it shows Waiting or Joining. A
-     * joined room forgets the federation (R59), so it no longer lists it; with the hold-and-repeat layer on, the profile
-     * re-establishes the federation by a join as R56 does (R74), so a joined room that still lists it as Interrupted is
-     * accepted too.
+     * joined room forgets the federation (R59), so it no longer lists it.
      */
     private boolean federationEndedAsExpected() {
         final String state = survivorFederationStateAfterLeave;
         if (!restartsJoiningServer()) {
             return "Waiting".equals(state) || "Joining".equals(state);
         }
-        return state == null || (isFmucHoldAndRepeat() && "Interrupted".equals(state));
+        return state == null;
     }
 
     /**
@@ -433,7 +431,7 @@ public abstract class BaseFmucRestartIT extends BaseFmucIT {
     @Tag("fmuc-R71")
     void survivorsFederationPageShowsTheFederationEndedWhileOtherServerIsDown() {
         final String expected = restartsJoiningServer()
-                ? "no longer to list its federation with the other room" + (isFmucHoldAndRepeat() ? " (or to list it as Interrupted)" : "")
+                ? "no longer to list its federation with the other room"
                 : "its federation with the other room as Waiting or Joining";
         Assertions.assertTrue(federationEndedAsExpected(), "After " + restartedDescription() + " " + failure().down + " and " + survivor.nickname
                 + " was shown its users leaving, the Federation page of " + survivorRoom() + " was expected to show " + expected

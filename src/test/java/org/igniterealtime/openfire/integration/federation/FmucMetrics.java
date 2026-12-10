@@ -29,7 +29,7 @@ import java.util.regex.Pattern;
  *
  * A run writes one CSV row per scenario, configuration and metric to {@value #FILE_NAME} in the run's log directory
  * ({@value FederatedTestEnvironment#LOG_DIRECTORY_PROPERTY}), next to the captures. Every row repeats the run header
- * (the Openfire image tag and the commit it names, Stream Management on or off, hold and repeat on or off, whether the
+ * (the Openfire image tag and the commit it names, Stream Management on or off, hold and repeat (always off, a column kept so that runs made when the layer existed can be read beside later ones), whether the
  * link is encrypted), so that rows of different runs can be put in one table. The columns are those of {@link #COLUMNS}.
  * A metric that could not be measured in a scenario (nothing arrived to time, for example) has an empty value.
  *
@@ -153,7 +153,7 @@ public final class FmucMetrics {
      * @param openfireImageTag  the tag of the Openfire image under test ({@code OPENFIRE_TAG})
      * @param openfireSha       the commit that the tag names, or the tag itself where it names none
      * @param streamManagement  whether servers use Stream Management (XEP-0198) between them
-     * @param holdAndRepeat     whether the hold-and-repeat layer of FMUC is on
+     * @param holdAndRepeat     whether the hold-and-repeat layer of FMUC is on: always false, the layer no longer exists
      * @param tls               whether server-to-server connections are encrypted (stanzas are attributed only where they are not)
      */
     public record RunHeader(String runId, String openfireImageTag, String openfireSha, boolean streamManagement,
@@ -164,7 +164,7 @@ public final class FmucMetrics {
         public static RunHeader ofEnvironment() {
             final String tag = System.getenv("OPENFIRE_TAG");
             return new RunHeader(UUID.randomUUID().toString(), tag == null || tag.isBlank() ? "latest" : tag.trim(),
-                    shaOfTag(tag), FederatedTestEnvironment.isStreamManagement(), FederatedTestEnvironment.isFmucHoldAndRepeat(),
+                    shaOfTag(tag), FederatedTestEnvironment.isStreamManagement(), false,
                     FederatedTestEnvironment.isS2sTls());
         }
     }

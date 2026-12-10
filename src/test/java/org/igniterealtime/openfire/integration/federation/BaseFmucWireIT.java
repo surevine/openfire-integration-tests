@@ -47,13 +47,6 @@ public abstract class BaseFmucWireIT extends BaseFmucIT {
     // within the link timeout of the failure.
     protected static final Duration WITHIN_THE_GRACE = Duration.ofSeconds(3);
 
-    // The system property of the hold-and-repeat layer.
-    protected static final String HOLD_AND_REPEAT_PROPERTY = "xmpp.muc.room.fmuc.link.hold-and-repeat";
-
-    // The value of the hold-and-repeat property that the run starts the servers with (true in the profile
-    // fmuc-hold-and-repeat), to which a test that switches the layer on sets it back.
-    protected static final String HOLD_AND_REPEAT_OF_THE_RUN = Boolean.toString(isFmucHoldAndRepeat());
-
     private static final Pattern UUID_FORM = Pattern.compile("[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}");
 
     protected FakeFmucNode node;
