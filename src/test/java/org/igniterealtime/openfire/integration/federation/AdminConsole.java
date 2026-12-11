@@ -293,6 +293,28 @@ public class AdminConsole {
     }
 
     /**
+     * Sets, among the overrides of a conference service for one peer server, whether the service's rooms carry out the
+     * kicks that the peer's rooms announce for their users, as an administrator who fills in the peer's domain, chooses
+     * the setting and clicks Save would. No timing is overridden.
+     *
+     * @param service     the name of the conference service
+     * @param peerDomain  the domain of the peer (its subdomains are covered too)
+     * @param remoteKicks whether such kicks are carried out
+     * @return whether the page saved the setting, and the text of the page that it answered with when it did not
+     */
+    public SaveResult savePeerRemoteKicks(final String service, final String peerDomain, final boolean remoteKicks)
+            throws IOException, InterruptedException {
+        get(SERVICE_FEDERATION_PAGE + "?mucname=" + encode(service));
+        final Map<String, String> form = new LinkedHashMap<>();
+        form.put("csrf", csrfCookie());
+        form.put("mucname", service);
+        form.put("action", "savePeer");
+        form.put("peerDomain", peerDomain);
+        form.put("peer_REMOTE_KICKS", String.valueOf(remoteKicks));
+        return submitServiceFederation(service, form, "saved=peer");
+    }
+
+    /**
      * Removes the overrides of a conference service for one peer server, as an administrator who clicks Remove beside
      * the peer on the service's FMUC settings page would.
      */

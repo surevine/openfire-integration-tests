@@ -651,7 +651,8 @@ public class FmucOccupantsIT extends BaseFmucIT {
 
     /**
      * An owner of muc2 kicks an occupant of muc4: the request is accepted, muc2 sends the kick to muc4, and muc4, whose
-     * settings carry out kicks from federated rooms by default, removes its user. The occupant is shown leaving muc2.
+     * settings carry out kicks from federated rooms by default, removes its user. The occupant is shown leaving muc2,
+     * as kicked, once muc4 reports it gone.
      */
     @Test
     @Tag("fmuc-R88")
@@ -676,13 +677,66 @@ public class FmucOccupantsIT extends BaseFmucIT {
         while (remote.room.isJoined() && Instant.now().isBefore(until)) {
             Thread.sleep(100);
         }
+        final boolean shownAsKick;
+        synchronized (federated.first().presences) {
+            shownAsKick = federated.first().presences.stream().anyMatch(presence -> presence.getType() == Presence.Type.unavailable
+                    && presence.getFrom() != null && remote.nickname.equals(presence.getFrom().getResourceOrEmpty().toString())
+                    && MUCUser.from(presence) != null && MUCUser.from(presence).getStatus().contains(MUCUser.Status.KICKED_307));
+        }
 
         // Assert
         final StanzaError answered = error;
         Assertions.assertAll(
                 () -> Assertions.assertNull(answered, "A moderator's request to kick an occupant of the other room is accepted: " + answered),
                 () -> Assertions.assertTrue(seenLeaving, "The occupant of muc4 is shown leaving muc2."),
+                () -> Assertions.assertTrue(shownAsKick, "Its leave is shown as a kick (status code 307): " + federated.first().presences),
                 () -> Assertions.assertFalse(remote.room.isJoined(), "muc4 carries out the kick that muc2 sent it, and its user leaves muc4."));
+    }
+
+    /**
+     * An owner of muc2 kicks an occupant of muc4, whose server is set not to carry out kicks announced by rooms of the
+     * first server: muc4 keeps its user and refuses the kick, muc2 keeps listing the occupant, so that the two rooms
+     * still agree, and the owner is told, in a message from muc2, that the kick was not carried out.
+     */
+    @Test
+    @Tag("fmuc-R88")
+    @Tag("fmuc-R87")
+    void moderatorsKickThatTheOtherServerDoesNotCarryOutLeavesTheRoomsAgreeing() throws Exception {
+        // Arrange
+        final AdminConsole.SaveResult off = CONSOLE_2.savePeerRemoteKicks(CONFERENCE_SERVICE, XMPP1_DOMAIN, false);
+        try {
+            Assertions.assertTrue(off.saved(), "The second server did not save the setting not to carry out kicks from the first, so the test could not show anything: " + off.pageText());
+            final Federated federated = federate();
+            final Occupant admin = joinAdmin(FIRST);
+            final Occupant remote = federated.second();
+            Assertions.assertTrue(admin.awaitOccupant(remote.nickname, true, DELIVERY_TIMEOUT),
+                    "The owner of muc2 did not see " + remote.nickname + " of muc4 among the occupants, so the test could not show anything.");
+
+            // Act
+            StanzaError error = null;
+            try {
+                admin.room.kickParticipant(Resourcepart.from(remote.nickname), "testing");
+            } catch (XMPPException.XMPPErrorException e) {
+                error = e.getStanzaError();
+            }
+            final boolean told = await(() -> {
+                synchronized (admin.received) {
+                    return admin.received.stream().anyMatch(message -> message.getFrom() != null && message.getFrom().getResourceOrNull() == null
+                            && message.getBody() != null && message.getBody().contains(remote.nickname));
+                }
+            }, DELIVERY_TIMEOUT);
+
+            // Assert
+            final StanzaError answered = error;
+            Assertions.assertAll(
+                    () -> Assertions.assertNull(answered, "A moderator's request to kick an occupant of the other room is accepted: " + answered),
+                    () -> Assertions.assertTrue(told, "The owner of muc2 is told, in a message from the room, that muc4 did not carry out the kick: " + admin.received),
+                    () -> Assertions.assertTrue(remote.room.isJoined(), "muc4 keeps its user, as its server does not carry out kicks from the first server."),
+                    () -> Assertions.assertTrue(admin.seesOccupant(remote.nickname), "muc2 still lists the occupant of muc4, so that the two rooms agree."),
+                    () -> Assertions.assertTrue(federated.first().seesOccupant(remote.nickname), "Another user of muc2 still sees the occupant of muc4."));
+        } finally {
+            CONSOLE_2.removePeerFederation(CONFERENCE_SERVICE, XMPP1_DOMAIN);
+        }
     }
 
     /**

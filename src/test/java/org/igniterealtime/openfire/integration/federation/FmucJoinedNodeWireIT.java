@@ -20,6 +20,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -674,27 +675,121 @@ public class FmucJoinedNodeWireIT extends BaseFmucWireIT {
                 () -> Assertions.assertTrue(kickToNode.isPresent() && namesActor(kickToNode.get(), moderator[0]), "The kick names the moderator who kicked: " + received()));
     }
 
-    @Test
-    @Tag("fmuc-R88")
-    void localModeratorsKickOfTheNodesOccupantIsSentToTheNode() throws Exception {
-        // Arrange
+    /**
+     * The node's announcement that its first occupant left as kicked, by the actor named.
+     */
+    private void nodeAnnouncesKickOfItsOccupant(String actorNickname) throws Exception {
+        node.sendRaw("<presence type='unavailable' from='" + NODE_ROOM_ADDRESS + "/" + nodeNickname + "' to='" + FEDERATED_ROOM_1 + "/" + nodeNickname + "'>"
+                + "<x xmlns='http://jabber.org/protocol/muc#user'><item affiliation='none' role='none'><actor nick='" + actorNickname + "'/><reason>testing</reason></item><status code='307'/></x>"
+                + "<fmuc xmlns='" + FakeFmucNode.FMUC_NAMESPACE + "' from='" + nodeUser + "' sync_stamp='" + FakeFmucNode.stamp(Instant.now()) + "'/></presence>");
+    }
+
+    /**
+     * A moderator of muc2 joins, the node joins with its occupant, and the moderator kicks that occupant.
+     *
+     * @return the moderator, and the kick as the node received it
+     */
+    private Map.Entry<Occupant, Stanza> moderatorKicksTheNodesOccupant() throws Exception {
         final Occupant admin = join(XMPP1_PORT, XMPP1_DOMAIN, ADMIN, ADMIN_PASSWORD, FEDERATED_ROOM_1, ADMIN + "-" + shortId(), MucEnterConfiguration.Builder::requestNoHistory);
         joinAsNode();
         Assertions.assertTrue(admin.awaitOccupant(nodeNickname, true, DELIVERY_TIMEOUT),
                 admin.nickname + " in muc2 did not see " + nodeNickname + ", the occupant of the node, so the test could not show anything.");
         node.forgetReceived();
-
-        // Act
         admin.room.kickParticipant(Resourcepart.from(nodeNickname), "testing");
         final Optional<Stanza> kickToNode = node.await(stanza -> isKickOf(stanza, nodeNickname), DELIVERY_TIMEOUT);
-        final boolean seenLeaving = member.awaitOccupant(nodeNickname, false, DELIVERY_TIMEOUT);
+        Assertions.assertTrue(kickToNode.isPresent(), "A local moderator's kick of the node's occupant is sent to the node, so the test could not show anything: " + received());
+        return Map.entry(admin, kickToNode.get());
+    }
+
+    /**
+     * The groupchat messages from muc2 itself (not from an occupant) that a user received whose body names a nickname.
+     */
+    private static List<Message> roomMessagesNaming(Occupant occupant, String nickname) {
+        synchronized (occupant.received) {
+            return occupant.received.stream()
+                    .filter(message -> message.getFrom() != null && message.getFrom().getResourceOrNull() == null)
+                    .filter(message -> message.getBody() != null && message.getBody().contains(nickname))
+                    .toList();
+        }
+    }
+
+    @Test
+    @Tag("fmuc-R88")
+    void localModeratorsKickOfTheNodesOccupantIsSentToTheNode() throws Exception {
+        // Act
+        final Map.Entry<Occupant, Stanza> kicked = moderatorKicksTheNodesOccupant();
+        final Occupant admin = kicked.getKey();
+        final Stanza kickToNode = kicked.getValue();
+        final boolean seenLeaving = member.awaitOccupant(nodeNickname, false, QUIET);
 
         // Assert
         Assertions.assertAll(
-                () -> Assertions.assertTrue(kickToNode.isPresent(), "A local moderator's kick of the node's occupant is sent to the node: " + received()),
-                () -> Assertions.assertTrue(kickToNode.isPresent() && nodeUser.equals(FakeFmucNode.fmucFrom(kickToNode.get())), "It names the kicked user as its author: " + received()),
-                () -> Assertions.assertTrue(kickToNode.isPresent() && namesActor(kickToNode.get(), admin.nickname), "It names the moderator who kicked: " + received()),
-                () -> Assertions.assertTrue(seenLeaving, "The occupant of the node is shown leaving muc2."));
+                () -> Assertions.assertEquals(nodeUser, FakeFmucNode.fmucFrom(kickToNode), "It names the kicked user as its author: " + received()),
+                () -> Assertions.assertTrue(namesActor(kickToNode, admin.nickname), "It names the moderator who kicked: " + received()),
+                () -> Assertions.assertNotNull(kickToNode.getStanzaId(), "It carries an id, by which a refusal can be matched to it: " + received()),
+                () -> Assertions.assertFalse(seenLeaving, "The occupant of the node is not shown leaving muc2 before the node reports it gone."));
+    }
+
+    @Test
+    @Tag("fmuc-R88")
+    void relayedKickRemovesTheNodesOccupantWhenTheNodeReportsTheKick() throws Exception {
+        // Arrange
+        final Occupant admin = moderatorKicksTheNodesOccupant().getKey();
+
+        // Act: the node carries out the kick and announces its occupant's leave as a kick.
+        nodeAnnouncesKickOfItsOccupant(admin.nickname);
+        final boolean seenLeaving = member.awaitOccupant(nodeNickname, false, DELIVERY_TIMEOUT);
+        Thread.sleep(LINK_TIMEOUT.plus(Duration.ofSeconds(2)).toMillis());
+
+        // Assert
+        final boolean leaveShownAsKick;
+        synchronized (member.presences) {
+            leaveShownAsKick = member.presences.stream().anyMatch(presence -> isKickOf(presence, nodeNickname));
+        }
+        Assertions.assertAll(
+                () -> Assertions.assertTrue(seenLeaving, "The occupant of the node is shown leaving muc2 once the node reports it gone."),
+                () -> Assertions.assertTrue(leaveShownAsKick, "Its leave is shown as a kick (status code 307): " + member.presences),
+                () -> Assertions.assertTrue(roomMessagesNaming(admin, nodeNickname).isEmpty(), "The moderator is not told that a kick that was carried out was not: " + admin.received));
+    }
+
+    @Test
+    @Tag("fmuc-R88")
+    void relayedKickThatTheNodeIgnoresLeavesTheOccupantAndTheModeratorIsTold() throws Exception {
+        // Arrange
+        final Occupant admin = moderatorKicksTheNodesOccupant().getKey();
+
+        // Act: the node does nothing with the kick.
+        final boolean told = await(() -> !roomMessagesNaming(admin, nodeNickname).isEmpty(), LINK_TIMEOUT.plus(DELIVERY_TIMEOUT));
+
+        // Assert
+        Assertions.assertAll(
+                () -> Assertions.assertTrue(told, "Once the link timeout has passed without the node reporting its occupant gone, the moderator is told, in a message from muc2: " + admin.received),
+                () -> Assertions.assertTrue(roomMessagesNaming(admin, nodeNickname).stream().allMatch(message -> message.getBody().contains(NODE_ROOM_ADDRESS)),
+                        "The message names the room through which the occupant joined: " + admin.received),
+                () -> Assertions.assertTrue(member.seesOccupant(nodeNickname), "The occupant of the node is still listed in muc2, as it is in the node's room."),
+                () -> Assertions.assertTrue(admin.seesOccupant(nodeNickname), "The moderator still sees the occupant of the node."));
+    }
+
+    @Test
+    @Tag("fmuc-R88")
+    void relayedKickThatTheNodeRefusesLeavesTheOccupantAndTheModeratorIsToldAtOnce() throws Exception {
+        // Arrange
+        final Map.Entry<Occupant, Stanza> kicked = moderatorKicksTheNodesOccupant();
+        final Occupant admin = kicked.getKey();
+        final Stanza kick = kicked.getValue();
+
+        // Act: the node refuses the kick, as a room does whose settings do not carry out kicks from other rooms.
+        node.sendRaw("<presence type='error' id='" + kick.getStanzaId() + "' from='" + kick.getTo() + "' to='" + kick.getFrom() + "'>"
+                + "<error type='cancel'><not-allowed xmlns='urn:ietf:params:xml:ns:xmpp-stanzas'/></error></presence>");
+        final Instant refused = Instant.now();
+        final boolean told = await(() -> !roomMessagesNaming(admin, nodeNickname).isEmpty(), DELIVERY_TIMEOUT);
+        final Duration after = Duration.between(refused, Instant.now());
+
+        // Assert
+        Assertions.assertAll(
+                () -> Assertions.assertTrue(told, "The moderator is told, in a message from muc2, that the node refused the kick: " + admin.received),
+                () -> Assertions.assertTrue(after.compareTo(LINK_TIMEOUT) < 0, "The moderator is told on the refusal, before the link timeout would have passed, but was told after " + after.toMillis() + " ms."),
+                () -> Assertions.assertTrue(member.seesOccupant(nodeNickname), "The occupant of the node is still listed in muc2."));
     }
 
     // --- R42 to R49: validation -------------------------------------------------------------------------------------
