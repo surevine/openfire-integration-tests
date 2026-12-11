@@ -6,6 +6,7 @@ import org.jivesoftware.smack.packet.Presence;
 import org.jivesoftware.smack.packet.Stanza;
 import org.jivesoftware.smack.packet.StanzaError;
 import org.jivesoftware.smackx.muc.MucEnterConfiguration;
+import org.jivesoftware.smackx.muc.packet.MUCUser;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
@@ -616,13 +617,18 @@ public class FmucJoinedNodeWireIT extends BaseFmucWireIT {
                 || !nickname.equals(presence.getFrom().getResourceOrEmpty().toString())) {
             return false;
         }
-        final String xml = presence.toXML().toString();
-        return xml.contains("code='307'") || xml.contains("code=\"307\"");
+        final MUCUser user = MUCUser.from(presence);
+        return user != null && user.getStatus().contains(MUCUser.Status.KICKED_307);
     }
 
+    /**
+     * Whether a kick names an actor by nickname. Read from the parsed extension: Smack does not write an actor that
+     * has only a nickname when it serialises the item again.
+     */
     private static boolean namesActor(Stanza stanza, String nickname) {
-        final String xml = stanza.toXML().toString();
-        return xml.contains("nick='" + nickname + "'") || xml.contains("nick=\"" + nickname + "\"");
+        final MUCUser user = MUCUser.from(stanza);
+        return user != null && user.getItem() != null && user.getItem().getActorNick() != null
+                && nickname.equals(user.getItem().getActorNick().toString());
     }
 
     @Test
