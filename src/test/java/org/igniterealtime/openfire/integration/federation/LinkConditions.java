@@ -72,9 +72,15 @@ public record LinkConditions(Duration latency, Duration jitter, long bandwidthBi
             .withBandwidth(2_400).withLoss(1);
 
     /**
-     * The 64 kbit/s link of {@link #NARROWBAND_64K}, up for 20 seconds and down for 10, in turn.
+     * The 64 kbit/s link of {@link #NARROWBAND_64K} without its random loss, up for 20 seconds and down for 10, in turn.
+     *
+     * Random loss is left out so that what a test over this link sees follows from the down periods alone. After a down
+     * period of 10 seconds, TCP's retransmission timer has backed off to several seconds, so only one retransmission
+     * falls in the next up period; when random loss takes that one or its acknowledgement, the next comes tens of
+     * seconds later, and the connection can stall for a minute or more, longer than the probe timeout. Random loss is
+     * covered by the other presets.
      */
-    public static final LinkConditions FLAPPING = NARROWBAND_64K.withFlapping(Duration.ofSeconds(20), Duration.ofSeconds(10));
+    public static final LinkConditions FLAPPING = NARROWBAND_64K.withLoss(0).withFlapping(Duration.ofSeconds(20), Duration.ofSeconds(10));
 
     /**
      * The periods for which a flapping link is up and down, in turn, starting up.

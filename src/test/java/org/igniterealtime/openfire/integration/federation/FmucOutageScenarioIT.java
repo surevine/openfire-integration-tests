@@ -132,8 +132,9 @@ public class FmucOutageScenarioIT extends BaseFmucNetworkIT {
     // The far side's occupants in the single-room scenarios.
     private static final int FAR_OCCUPANTS = 3;
 
-    // A flapping link: the 64 kbit/s link, up for 20 seconds and down for 10, in turn (LinkConditions.FLAPPING), with a
-    // message each way every 3 seconds for 90 seconds (three cycles), then status changes both ways.
+    // A flapping link: the 64 kbit/s link without random loss, up for 20 seconds and down for 10, in turn
+    // (LinkConditions.FLAPPING), with a message each way every 3 seconds for 90 seconds (three cycles), then status
+    // changes both ways.
     private static final int FLAPPING_MESSAGES = 30;
     private static final Duration FLAPPING_INTERVAL = Duration.ofSeconds(3);
     private static final int FLAPPING_STATUS_CHANGES = 2;
