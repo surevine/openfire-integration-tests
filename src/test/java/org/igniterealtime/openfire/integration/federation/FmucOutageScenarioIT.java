@@ -180,10 +180,15 @@ public class FmucOutageScenarioIT extends BaseFmucNetworkIT {
     // of a line of its log, as the lines of FederatedTestEnvironment.serverLogLinesContaining give it (after the line
     // number). The servers' containers keep UTC.
     private static final String LINK_FAILED = "The link to '";
-    // What a server logs when it gives up setting up an outgoing server-to-server session after the session set-up
-    // timeout (LocalOutgoingServerSession, at WARN, naming the remote domain), when it starts an attempt and when an
-    // attempt produced a session (both at DEBUG, in the name of the logger, which names the domains).
-    private static final String SET_UP_TIMED_OUT = "The connection attempt timed out after";
+    // What a server logs when it gives up setting up an outgoing server-to-server session (LocalOutgoingServerSession,
+    // at WARN, naming the remote domain): after the fixed session set-up timeout, or, with OF-3515, when the attempt
+    // made no progress for the set-up timeout or did not complete within the longest set-up time. Then what it logs
+    // when it starts an attempt and when an attempt produced a session (both at DEBUG, in the name of the logger, which
+    // names the domains).
+    static final List<String> SET_UP_GAVE_UP = List.of("The connection attempt timed out after",
+            "The connection attempt made no progress for", "The connection attempt did not complete within");
+    // The words that every one of those wordings starts with, by which the log is searched before the wordings are told apart.
+    private static final String SET_UP_GAVE_UP_PREFIX = "The connection attempt ";
     private static final String SET_UP_STARTED = "Creating new session...";
     private static final String SET_UP_COMPLETED = "Created a new session.";
     // The domains (local, then remote) that each of those lines names. The rooms federate between the group chat
@@ -478,7 +483,7 @@ public class FmucOutageScenarioIT extends BaseFmucNetworkIT {
      * server-to-server session. Run with Openfire's default session set-up timeout and with it raised to 60 seconds.
      *
      * Where the federation does not resume because a direction between the servers could not set up a session within
-     * the set-up timeout (every attempt in it timed out, none completed), the case is aborted as Openfire issue OF-3515
+     * the set-up timeout (every attempt in it was given up, none completed), the case is aborted as Openfire issue OF-3515
      * rather than failed: that is the server-to-server layer, not FMUC. Any other failure fails the case.
      */
     @ParameterizedTest(name = "{0}, session set-up timeout {1} s")
@@ -866,9 +871,25 @@ public class FmucOutageScenarioIT extends BaseFmucNetworkIT {
         final Map<String, SetUpLines> lines = new LinkedHashMap<>();
         for (final String domain : List.of(XMPP1_DOMAIN, XMPP2_DOMAIN)) {
             lines.put(domain, new SetUpLines(serverLogLinesContainingInAnyLogFile(domain, SET_UP_STARTED),
-                    serverLogLinesContainingInAnyLogFile(domain, SET_UP_TIMED_OUT), serverLogLinesContainingInAnyLogFile(domain, SET_UP_COMPLETED)));
+                    setUpGaveUpLines(domain), serverLogLinesContainingInAnyLogFile(domain, SET_UP_COMPLETED)));
         }
         return lines;
+    }
+
+    /**
+     * The lines of a server's log, in any of its files, in which it gave up setting up an outgoing session, whichever
+     * of the {@link #SET_UP_GAVE_UP} wordings it used.
+     */
+    private static List<String> setUpGaveUpLines(final String domain) throws Exception {
+        return serverLogLinesContainingInAnyLogFile(domain, SET_UP_GAVE_UP_PREFIX).stream().filter(FmucOutageScenarioIT::gaveUpSettingUp).toList();
+    }
+
+    /**
+     * Whether a log line says that the server gave up setting up an outgoing session, in any of the
+     * {@link #SET_UP_GAVE_UP} wordings.
+     */
+    static boolean gaveUpSettingUp(final String line) {
+        return SET_UP_GAVE_UP.stream().anyMatch(line::contains);
     }
 
     /**
@@ -893,14 +914,15 @@ public class FmucOutageScenarioIT extends BaseFmucNetworkIT {
             final SetUpLines earlier = before.get(local);
             final long started = newSetUpLines(local, SET_UP_STARTED, earlier.started()).stream()
                     .filter(line -> names(line, SET_UP_STARTED_DOMAINS, 1, 2, local, remote)).count();
-            final long timedOut = newSetUpLines(local, SET_UP_TIMED_OUT, earlier.timedOut()).stream()
+            final Set<String> gaveUpBefore = new HashSet<>(earlier.timedOut());
+            final long timedOut = setUpGaveUpLines(local).stream().filter(line -> !gaveUpBefore.contains(line))
                     .filter(line -> names(line, SET_UP_TIMED_OUT_DOMAINS, 2, 1, local, remote)).count();
             final long completed = newSetUpLines(local, SET_UP_COMPLETED, earlier.completed()).stream()
                     .filter(line -> names(line, SET_UP_COMPLETED_DOMAINS, 1, 2, local, remote)).count();
-            logger.info("Session set-up from {} to {} since before the outage: {} attempt(s) started, {} timed out, {} completed.", local, remote,
+            logger.info("Session set-up from {} to {} since before the outage: {} attempt(s) started, {} given up, {} completed.", local, remote,
                     started, timedOut, completed);
             if (started > 0 && timedOut > 0 && completed == 0) {
-                return Optional.of(local + " to " + remote + ": " + started + " attempt(s) started, " + timedOut + " timed out, none completed");
+                return Optional.of(local + " to " + remote + ": " + started + " attempt(s) started, " + timedOut + " given up, none completed");
             }
         }
         return Optional.empty();
