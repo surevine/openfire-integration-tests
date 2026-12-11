@@ -650,12 +650,13 @@ public class FmucOccupantsIT extends BaseFmucIT {
     // --- What a room does not do to, or for, the occupants of the other room --------------------------------------
 
     /**
-     * An owner of muc2 cannot kick an occupant of muc4 out of muc2: the request is refused with not-allowed, the
-     * occupant stays listed in muc2 and stays in muc4, and is told nothing.
+     * An owner of muc2 kicks an occupant of muc4: the request is accepted, muc2 sends the kick to muc4, and muc4, whose
+     * settings carry out kicks from federated rooms by default, removes its user. The occupant is shown leaving muc2.
      */
     @Test
-    @Tag("fmuc-R40")
-    void moderatorCannotKickOccupantOfOtherServer() throws Exception {
+    @Tag("fmuc-R88")
+    @Tag("fmuc-R87")
+    void moderatorsKickOfOccupantOfOtherServerIsCarriedOutByItsRoom() throws Exception {
         // Arrange
         final Federated federated = federate();
         final Occupant admin = joinAdmin(FIRST);
@@ -670,17 +671,18 @@ public class FmucOccupantsIT extends BaseFmucIT {
         } catch (XMPPException.XMPPErrorException e) {
             error = e.getStanzaError();
         }
-        final boolean seenLeaving = federated.first().awaitOccupant(remote.nickname, false, ABSENCE_WINDOW);
+        final boolean seenLeaving = federated.first().awaitOccupant(remote.nickname, false, DELIVERY_TIMEOUT);
+        final Instant until = Instant.now().plus(DELIVERY_TIMEOUT);
+        while (remote.room.isJoined() && Instant.now().isBefore(until)) {
+            Thread.sleep(100);
+        }
 
         // Assert
         final StanzaError answered = error;
         Assertions.assertAll(
-                () -> Assertions.assertNotNull(answered, "A request to kick an occupant of the other room was not refused."),
-                () -> Assertions.assertEquals(StanzaError.Condition.not_allowed, answered == null ? null : answered.getCondition(),
-                        "A request to kick a remote occupant is refused with not-allowed."),
-                () -> Assertions.assertFalse(seenLeaving, "The occupant of muc4 was shown leaving muc2 after an owner of muc2 tried to kick them."),
-                () -> Assertions.assertTrue(remote.room.isJoined(), "The occupant of muc4 is still in muc4."),
-                () -> Assertions.assertTrue(remote.errors.isEmpty(), "The occupant of muc4 was sent nothing about it: " + remote.describeErrors()));
+                () -> Assertions.assertNull(answered, "A moderator's request to kick an occupant of the other room is accepted: " + answered),
+                () -> Assertions.assertTrue(seenLeaving, "The occupant of muc4 is shown leaving muc2."),
+                () -> Assertions.assertFalse(remote.room.isJoined(), "muc4 carries out the kick that muc2 sent it, and its user leaves muc4."));
     }
 
     /**
