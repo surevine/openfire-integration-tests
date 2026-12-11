@@ -3,6 +3,7 @@ package org.igniterealtime.openfire.integration.federation;
 import org.jivesoftware.smack.packet.Message;
 import org.jivesoftware.smack.packet.Presence;
 import org.jivesoftware.smack.packet.Stanza;
+import org.jivesoftware.smack.packet.StandardExtensionElement;
 import org.jivesoftware.smack.packet.StanzaError;
 import org.jivesoftware.smackx.muc.MucEnterConfiguration;
 import org.junit.jupiter.api.AfterEach;
@@ -19,6 +20,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -165,6 +167,34 @@ public class FmucJoiningNodeWireIT extends BaseFmucWireIT {
                 () -> Assertions.assertNotNull(FakeFmucNode.attributeOf(request, "item", "role"), "It carries the 'muc#user' item with the user's role."),
                 () -> Assertions.assertTrue(isHistoryLimit(FakeFmucNode.attributeOf(request, "history", "maxstanzas")), "It carries a 'history' element whose 'maxstanzas' is the number of messages the room's history keeps (0 to 1000): " + FakeFmucNode.xml(request)),
                 () -> Assertions.assertNull(FakeFmucNode.attributeOf(request, "history", "since"), "A room that has not joined that node before sends no 'since'."));
+    }
+
+    /**
+     * A presence extension that the conference service of the first server is set, on its FMUC settings page, to leave
+     * out of what its rooms relay, is absent from the join request that muc1 sends; an extension that is not listed is
+     * relayed as before (R85, set through the page of R86).
+     */
+    @Test
+    @Tag("fmuc-R85")
+    @Tag("fmuc-R86")
+    void listedPresenceExtensionIsLeftOutOfWhatTheRoomRelays() throws Exception {
+        final String stripped = "urn:example:fmuc:left-out";
+        final String kept = "urn:example:fmuc:relayed";
+        final AdminConsole.SaveResult saved = CONSOLE_1.saveServiceFederation("conference", Map.of(), stripped);
+        undo.add(() -> CONSOLE_1.saveServiceFederation("conference", Map.of(), ""));
+        Assertions.assertTrue(saved.saved(), "The FMUC settings page of the service did not save the list of presence extensions, so the test could not show anything: " + saved.pageText());
+
+        join(XMPP1_PORT, XMPP1_DOMAIN, USER_1, PASSWORD, ROOM, USER_1 + "-" + shortId(),
+                enter -> enter.requestNoHistory().withPresence(presence -> presence
+                        .addExtension(StandardExtensionElement.builder("payload", stripped).build())
+                        .addExtension(StandardExtensionElement.builder("payload", kept).build())));
+
+        Assertions.assertTrue(joined.awaitJoinRequests(1, WIRE_TIMEOUT), "muc1 did not send a join request: " + received());
+        final String request = FakeFmucNode.xml(request(0));
+        Assertions.assertAll(
+                () -> Assertions.assertFalse(request.contains(stripped), "The extension that the service's setting lists is left out of the presence relayed to the peer: " + request),
+                () -> Assertions.assertTrue(request.contains(kept), "An extension that the setting does not list is relayed: " + request),
+                () -> Assertions.assertTrue(FakeFmucNode.isJoinRequest(request(0)), "The room's own elements are relayed whatever the setting lists: " + request));
     }
 
     private static boolean isHistoryLimit(final String maxstanzas) {

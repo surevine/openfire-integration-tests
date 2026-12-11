@@ -177,6 +177,7 @@ public abstract class BaseFmucRestartIT extends BaseFmucIT {
                 "fmuc-counting-moderator-" + shortId(), MucEnterConfiguration.Builder::requestNoHistory);
         survivor.awaitOccupant(moderator.nickname, true, DELIVERY_TIMEOUT);
         final int presencesBeforeDown = survivor.presences.size();
+        beforeServerGoesDown();
 
         // The server goes down. Nobody speaks in the survivor's room: it must find out by itself.
         if (failure() == Failure.HOST_FAILURE) {
@@ -251,6 +252,23 @@ public abstract class BaseFmucRestartIT extends BaseFmucIT {
                 restartedDescription(), failure().restarted, rejoined.nickname, rejoined.describeOccupants(), survivor.nickname,
                 survivorOccupantsAfterReturn, returningNickname, survivor.describePresencesOf(returningNickname), survivorRoomAddress,
                 survivorDomain, survivorServerEntries, returningNickname);
+        afterServerIsBack();
+    }
+
+    /**
+     * Called once the federation of the scenario is established, just before the server goes down, so that a subclass
+     * can prepare an observation of its own that needs the same restart. Does nothing by default. A subclass records
+     * what goes wrong rather than throwing, so that the scenario's own outcomes are still reported.
+     */
+    protected void beforeServerGoesDown() {
+    }
+
+    /**
+     * Called at the end of the scenario, once the server is back and its user rejoined, so that a subclass can complete
+     * the observation it prepared in {@link #beforeServerGoesDown()}. Does nothing by default; a subclass records what
+     * goes wrong rather than throwing.
+     */
+    protected void afterServerIsBack() {
     }
 
     private static Duration untilNonNegative(Instant end) {

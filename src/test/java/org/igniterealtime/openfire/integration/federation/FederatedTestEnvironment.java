@@ -656,6 +656,27 @@ public class FederatedTestEnvironment {
     }
 
     /**
+     * Reads, from a server's database, a property of one of its group chat services (table ofMucServiceProp), as
+     * Openfire stores it.
+     *
+     * @param domain  the domain of the server
+     * @param service the name of the group chat service (its subdomain, such as "conference")
+     * @param name    the name of the property
+     * @return the stored value, or null if the service has no such property
+     */
+    public static String mucServiceProperty(final String domain, final String service, final String name) throws IOException, InterruptedException {
+        if (!service.matches("[A-Za-z0-9.-]+") || !name.matches("[A-Za-z0-9._-]+")) {
+            throw new IllegalArgumentException("Not a service or property name that this helper puts into a query: " + service + ", " + name);
+        }
+        // Each row starts with a marker, so that a property with an empty value is told apart from no property.
+        final String row = "row:";
+        final String output = docker(true, "exec", container(DATABASES.get(domain)), "psql", "-U", DATABASE_USER, "-d", DATABASE_NAME,
+                "-tAc", "SELECT '" + row + "' || p.propValue FROM ofMucServiceProp p JOIN ofMucService s ON p.serviceID = s.serviceID"
+                        + " WHERE s.subdomain = '" + service + "' AND p.name = '" + name + "'");
+        return output.startsWith(row) ? output.substring(row.length()) : null;
+    }
+
+    /**
      * Starts the relay container, through which each server reaches the other ({@link #isRelay()}), on the network of
      * the federated environment, and creates its proxies. A container left behind by an interrupted run is
      * removed first.

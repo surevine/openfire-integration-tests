@@ -242,6 +242,102 @@ public class AdminConsole {
     }
 
     /**
+     * The page of a conference service that holds its FMUC settings: the timing defaults of the service, the overrides
+     * for each peer server, and the presence extensions that its rooms leave out of what they relay.
+     */
+    public static final String SERVICE_FEDERATION_PAGE = "muc-service-federation.jsp";
+
+    /**
+     * Saves the defaults of a conference service on its FMUC settings page, as an administrator who fills in the
+     * service's fields and clicks Save would. A timing setting that is not given is left blank, so that it takes the
+     * server-wide value.
+     *
+     * @param service        the name of the conference service (such as "conference")
+     * @param timingSeconds  the timing settings to set, in seconds, by the name of the field without its "service_"
+     *                       prefix (such as "PROBE_TIMEOUT")
+     * @param strippedPresenceExtensions the list of presence extensions that the service's rooms leave out of what
+     *                       they relay, or an empty string for none
+     * @return whether the page saved the settings, and the text of the page that it answered with when it did not
+     */
+    public SaveResult saveServiceFederation(final String service, final Map<String, Long> timingSeconds, final String strippedPresenceExtensions)
+            throws IOException, InterruptedException {
+        get(SERVICE_FEDERATION_PAGE + "?mucname=" + encode(service));
+        final Map<String, String> form = new LinkedHashMap<>();
+        form.put("csrf", csrfCookie());
+        form.put("mucname", service);
+        form.put("action", "saveService");
+        timingSeconds.forEach((name, seconds) -> form.put("service_" + name, String.valueOf(seconds)));
+        form.put("strip", strippedPresenceExtensions);
+        return submitServiceFederation(service, form, "saved=service");
+    }
+
+    /**
+     * Saves the overrides of a conference service for one peer server on the service's FMUC settings page, as an
+     * administrator who fills in the peer's domain and settings and clicks Save would.
+     *
+     * @param service       the name of the conference service
+     * @param peerDomain    the domain of the peer
+     * @param timingSeconds the settings to override, in seconds, by the name of the field without its "peer_" prefix
+     * @return whether the page saved the settings, and the text of the page that it answered with when it did not
+     */
+    public SaveResult savePeerFederation(final String service, final String peerDomain, final Map<String, Long> timingSeconds)
+            throws IOException, InterruptedException {
+        get(SERVICE_FEDERATION_PAGE + "?mucname=" + encode(service));
+        final Map<String, String> form = new LinkedHashMap<>();
+        form.put("csrf", csrfCookie());
+        form.put("mucname", service);
+        form.put("action", "savePeer");
+        form.put("peerDomain", peerDomain);
+        timingSeconds.forEach((name, seconds) -> form.put("peer_" + name, String.valueOf(seconds)));
+        return submitServiceFederation(service, form, "saved=peer");
+    }
+
+    /**
+     * Removes the overrides of a conference service for one peer server, as an administrator who clicks Remove beside
+     * the peer on the service's FMUC settings page would.
+     */
+    public void removePeerFederation(final String service, final String peerDomain) throws IOException, InterruptedException {
+        get(SERVICE_FEDERATION_PAGE + "?mucname=" + encode(service));
+        final Map<String, String> form = new LinkedHashMap<>();
+        form.put("csrf", csrfCookie());
+        form.put("mucname", service);
+        form.put("action", "removePeer");
+        form.put("peerDomain", peerDomain);
+        final SaveResult result = submitServiceFederation(service, form, "removed=true");
+        if (!result.saved()) {
+            throw new IllegalStateException("The admin console at " + base + " did not remove the FMUC settings of " + service + " for " + peerDomain + ": " + result.pageText());
+        }
+    }
+
+    private SaveResult submitServiceFederation(final String service, final Map<String, String> form, final String success)
+            throws IOException, InterruptedException {
+        final HttpResponse<String> response = post(SERVICE_FEDERATION_PAGE, form);
+        final String location = response.headers().firstValue("Location").orElse("");
+        final boolean saved = response.statusCode() == 302 && location.contains(success);
+        final String text = saved ? "" : "HTTP " + response.statusCode() + ", Location '" + location + "': " + text(response.body());
+        logger.info("Admin console {}: FMUC settings of service {} submitted ({}): {}.", base, service, form.get("action"), saved ? "saved" : "not saved (" + text + ")");
+        return new SaveResult(saved, text);
+    }
+
+    /**
+     * The value that a field of a conference service's FMUC settings page shows (such as "service_PROBE_TIMEOUT" or
+     * "strip"), or null when the page has no such field.
+     */
+    public String serviceFederationField(final String service, final String field) throws IOException, InterruptedException {
+        final String html = get(SERVICE_FEDERATION_PAGE + "?mucname=" + encode(service));
+        final Matcher value = Pattern.compile("(?s)name=\"" + Pattern.quote(field) + "\"[^>]*?value=\"([^\"]*)\"").matcher(html);
+        return value.find() ? unescape(value.group(1)) : null;
+    }
+
+    /**
+     * The text of a conference service's FMUC settings page (its HTML with the tags removed), which lists the peers
+     * that have settings of their own.
+     */
+    public String serviceFederationText(final String service) throws IOException, InterruptedException {
+        return text(get(SERVICE_FEDERATION_PAGE + "?mucname=" + encode(service)));
+    }
+
+    /**
      * The text of the Federation page of a room (its HTML with the tags removed), which lists the room's ongoing
      * federation: the room it joined, and the rooms that joined it.
      */

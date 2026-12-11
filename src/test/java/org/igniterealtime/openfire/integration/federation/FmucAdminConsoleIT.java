@@ -13,6 +13,7 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Map;
 
 import static org.igniterealtime.openfire.integration.federation.FederatedTestEnvironment.*;
 
@@ -39,6 +40,11 @@ public class FmucAdminConsoleIT extends BaseFmucWireIT {
 
     private static final String ROOM = UNFEDERATED_ROOM_1;
     private static final String ROOM_NAME = ROOM.substring(0, ROOM.indexOf('@'));
+
+    // The conference service of the first server, whose FMUC settings page is tried, and a list of presence extensions
+    // to save on it.
+    private static final String SERVICE = "conference";
+    private static final String STRIPPED = "http://jabber.org/protocol/caps,{vcard-temp:x:update}x";
 
     private static final String FIRST_PERMITTED = "first-permitted@conference.elsewhere.example";
     private static final String SECOND_PERMITTED = "second-permitted@rooms.another.example";
@@ -136,6 +142,41 @@ public class FmucAdminConsoleIT extends BaseFmucWireIT {
                 () -> Assertions.assertFalse(alsoPermitted.saved(), "The room that a room joins cannot also be on its list of rooms that may join it."),
                 () -> Assertions.assertFalse(withResource.saved(), "The room that a room joins must be a bare room address."),
                 () -> Assertions.assertTrue(good.saved(), "An outbound peer and a list of permitted rooms that do not overlap are saved: " + good.pageText()));
+    }
+
+    /**
+     * The FMUC settings page of a conference service saves a timing default for the service, an override for one peer
+     * server and a list of presence extensions, shows them when it is opened again, and stores them as properties of
+     * the service (so that no table or column is added). Everything is set back after the test.
+     */
+    @Test
+    @Tag("fmuc-R86")
+    @Tag("fmuc-R85")
+    void serviceFederationSettingsAreSavedAndShown() throws Exception {
+        final String peer = "conference-" + shortId() + ".south.example";
+        undo.add(() -> CONSOLE_1.saveServiceFederation(SERVICE, Map.of(), ""));
+        undo.add(() -> CONSOLE_1.removePeerFederation(SERVICE, peer));
+
+        final AdminConsole.SaveResult service = CONSOLE_1.saveServiceFederation(SERVICE, Map.of("PROBE_TIMEOUT", 45L), STRIPPED);
+        final AdminConsole.SaveResult override = CONSOLE_1.savePeerFederation(SERVICE, peer, Map.of("LINK_TIMEOUT", 75L));
+        final AdminConsole.SaveResult refused = CONSOLE_1.savePeerFederation(SERVICE, "room@" + peer, Map.of("LINK_TIMEOUT", 75L));
+
+        final String shownDefault = CONSOLE_1.serviceFederationField(SERVICE, "service_PROBE_TIMEOUT");
+        final String shownStrip = CONSOLE_1.serviceFederationField(SERVICE, "strip");
+        final String page = CONSOLE_1.serviceFederationText(SERVICE);
+        Assertions.assertAll(
+                () -> Assertions.assertTrue(service.saved(), "The FMUC settings page of the service did not save the service's default and list: " + service.pageText()),
+                () -> Assertions.assertTrue(override.saved(), "The FMUC settings page of the service did not save an override for a peer: " + override.pageText()),
+                () -> Assertions.assertFalse(refused.saved(), "The page refuses an address that is not a domain as the name of a peer."),
+                () -> Assertions.assertEquals("45", shownDefault, "The page shows the service's default as it was saved."),
+                () -> Assertions.assertEquals(STRIPPED, shownStrip, "The page shows the list of presence extensions as it was saved."),
+                () -> Assertions.assertTrue(page.contains(peer) && page.contains("75"), "The page lists the peer with its override: " + page),
+                () -> Assertions.assertEquals("45", mucServiceProperty(XMPP1_DOMAIN, SERVICE, "fmuc.timing.link.probe-timeout"),
+                        "The service's default is stored as a property of the service, in seconds."),
+                () -> Assertions.assertEquals("link.timeout=75", mucServiceProperty(XMPP1_DOMAIN, SERVICE, "fmuc.peer." + peer),
+                        "The override is stored as a property of the service named after the peer's domain."),
+                () -> Assertions.assertEquals(STRIPPED, mucServiceProperty(XMPP1_DOMAIN, SERVICE, "fmuc.relay.presence.strip"),
+                        "The list of presence extensions is stored as the property that the rooms read."));
     }
 
     @Test
