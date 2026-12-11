@@ -180,6 +180,29 @@ public class FmucJoinedNodeWireIT extends BaseFmucWireIT {
     }
 
     @Test
+    @Tag("fmuc-R84")
+    void answerSubjectCarriesTheIdOfTheJoinRequest() throws Exception {
+        announced.add(new String[]{nodeNickname, nodeUser});
+        final String firstId = "fmuc-join-" + UUID.randomUUID();
+        final String secondId = "fmuc-join-" + UUID.randomUUID();
+
+        node.sendJoin(NODE_ROOM, FEDERATED_ROOM_1, nodeNickname, nodeUser, "participant", "none", "", true, firstId);
+        final Optional<FakeFmucNode.JoinResponse> first = node.awaitJoinResponse(NODE_ROOM, FEDERATED_ROOM_1, JOIN_RESPONSE_TIMEOUT);
+        Assertions.assertTrue(first.isPresent() && !first.get().isRejected(), "muc2 did not answer the request of " + NODE_ROOM_ADDRESS
+                + ", which it permits to join it, so the test could not show anything. The node received: " + received());
+        node.forgetReceived();
+
+        // The node asks again, as a room does after its link failed, with a request of a new id.
+        node.sendJoin(NODE_ROOM, FEDERATED_ROOM_1, nodeNickname, nodeUser, "participant", "none", "", true, secondId);
+        final Optional<FakeFmucNode.JoinResponse> second = node.awaitJoinResponse(NODE_ROOM, FEDERATED_ROOM_1, JOIN_RESPONSE_TIMEOUT);
+
+        Assertions.assertAll(
+                () -> Assertions.assertEquals(firstId, first.get().subject().getStanzaId(), "The subject that completes an answer carries the id of the join request it answers: " + FakeFmucNode.xml(first.get().subject())),
+                () -> Assertions.assertTrue(second.isPresent() && !second.get().isRejected(), "A repeated join request is answered: " + received()),
+                () -> Assertions.assertEquals(secondId, second.get().subject().getStanzaId(), "The subject that completes the answer to a repeated request carries that request's id, so the joining room can tell it from the earlier answer: " + FakeFmucNode.xml(second.get().subject())));
+    }
+
+    @Test
     @Tag("fmuc-R35")
     @Tag("fmuc-R28")
     void historyIsSentWithItsOriginalTimeAndIdentity() throws Exception {

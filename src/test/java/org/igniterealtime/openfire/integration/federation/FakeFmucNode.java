@@ -246,7 +246,19 @@ public class FakeFmucNode implements AutoCloseable {
      */
     public void sendJoin(final String room, final String joinedRoom, final String nickname, final String userAddress,
                          final String role, final String affiliation, final String payload, final boolean marker) throws IOException {
-        write("<presence from='" + escape(room(room) + "/" + nickname) + "' to='" + escape(joinedRoom + "/" + nickname) + "'>" + payload
+        sendJoin(room, joinedRoom, nickname, userAddress, role, affiliation, payload, marker, null);
+    }
+
+    /**
+     * Sends a join request, as {@link #sendJoin(String, String, String, String, String, String, String, boolean)} does,
+     * with a stanza id.
+     *
+     * @param id the 'id' attribute of the presence, or {@code null} for none
+     */
+    public void sendJoin(final String room, final String joinedRoom, final String nickname, final String userAddress,
+                         final String role, final String affiliation, final String payload, final boolean marker, final String id) throws IOException {
+        write("<presence from='" + escape(room(room) + "/" + nickname) + "' to='" + escape(joinedRoom + "/" + nickname) + "'"
+                + (id == null ? "" : " id='" + escape(id) + "'") + ">" + payload
                 + "<x xmlns='" + MUC_NAMESPACE + "'/>"
                 + "<x xmlns='" + MUC_USER_NAMESPACE + "'><item affiliation='" + escape(affiliation) + "' role='" + escape(role) + "'/></x>"
                 + fmuc(userAddress, marker ? " initial='true'" : "")
