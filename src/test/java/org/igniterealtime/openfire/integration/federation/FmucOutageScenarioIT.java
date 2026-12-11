@@ -854,15 +854,25 @@ public class FmucOutageScenarioIT extends BaseFmucNetworkIT {
     }
 
     /**
-     * The set-up lines of each server's log, by domain.
+     * The set-up lines of each server's log, by domain, read from the rolled-over log files too: at the most detailed log
+     * level the current file may hold only the last minute, and the set-up attempts start at the outage.
      */
     private static Map<String, SetUpLines> setUpLines() throws Exception {
         final Map<String, SetUpLines> lines = new LinkedHashMap<>();
         for (final String domain : List.of(XMPP1_DOMAIN, XMPP2_DOMAIN)) {
-            lines.put(domain, new SetUpLines(serverLogLinesContaining(domain, SET_UP_STARTED), serverLogLinesContaining(domain, SET_UP_TIMED_OUT),
-                    serverLogLinesContaining(domain, SET_UP_COMPLETED)));
+            lines.put(domain, new SetUpLines(serverLogLinesContainingInAnyLogFile(domain, SET_UP_STARTED),
+                    serverLogLinesContainingInAnyLogFile(domain, SET_UP_TIMED_OUT), serverLogLinesContainingInAnyLogFile(domain, SET_UP_COMPLETED)));
         }
         return lines;
+    }
+
+    /**
+     * The set-up lines of a server's log, in any of its files, that contain a text and were not among the lines found
+     * before.
+     */
+    private static List<String> newSetUpLines(final String domain, final String text, final List<String> before) throws Exception {
+        final Set<String> earlier = new HashSet<>(before);
+        return serverLogLinesContainingInAnyLogFile(domain, text).stream().filter(line -> !earlier.contains(line)).toList();
     }
 
     /**
@@ -876,11 +886,11 @@ public class FmucOutageScenarioIT extends BaseFmucNetworkIT {
         for (final String local : List.of(XMPP1_DOMAIN, XMPP2_DOMAIN)) {
             final String remote = XMPP1_DOMAIN.equals(local) ? XMPP2_DOMAIN : XMPP1_DOMAIN;
             final SetUpLines earlier = before.get(local);
-            final long started = newServerLogLines(local, SET_UP_STARTED, earlier.started()).stream()
+            final long started = newSetUpLines(local, SET_UP_STARTED, earlier.started()).stream()
                     .filter(line -> line.contains(local + " -> " + remote)).count();
-            final long timedOut = newServerLogLines(local, SET_UP_TIMED_OUT, earlier.timedOut()).stream()
+            final long timedOut = newSetUpLines(local, SET_UP_TIMED_OUT, earlier.timedOut()).stream()
                     .filter(line -> line.contains("XMPP domain '" + remote + "' (from '" + local + "')")).count();
-            final long completed = newServerLogLines(local, SET_UP_COMPLETED, earlier.completed()).stream()
+            final long completed = newSetUpLines(local, SET_UP_COMPLETED, earlier.completed()).stream()
                     .filter(line -> line.contains("to remote domain: '" + remote + "'")).count();
             if (started > 0 && timedOut > 0 && completed == 0) {
                 return Optional.of(local + " to " + remote + ": " + started + " attempt(s) started, " + timedOut + " timed out, none completed");

@@ -1446,6 +1446,23 @@ public class FederatedTestEnvironment {
         return output.isEmpty() ? List.of() : output.lines().toList();
     }
 
+    /**
+     * The lines of a running server's Openfire log that contain a text, read from the current log and from the files
+     * that it was rolled over into (Openfire starts a new log file every 100 MB, which a busy test at the most detailed
+     * log level can fill in a minute). Each line is given as it was logged, without a file name or line number, so that
+     * a line found before a roll-over is recognised after it.
+     *
+     * @param domain the domain of the server
+     * @param text   the text to look for (not a pattern)
+     * @return the matching lines, in no particular order
+     * @throws IOException if the docker command cannot be run
+     * @throws InterruptedException if the thread is interrupted while waiting for the command
+     */
+    public static List<String> serverLogLinesContainingInAnyLogFile(final String domain, final String text) throws IOException, InterruptedException {
+        final String output = docker(false, "exec", container(SERVICES.get(domain)), "sh", "-c", "grep -h -F -- \"$0\" " + CONTAINER_LOG + "*", text);
+        return output.isEmpty() ? List.of() : output.lines().toList();
+    }
+
     private static void removeRelay() throws IOException, InterruptedException {
         componentAddress = null;
         stopFlapping();
