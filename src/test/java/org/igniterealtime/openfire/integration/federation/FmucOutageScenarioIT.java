@@ -186,6 +186,11 @@ public class FmucOutageScenarioIT extends BaseFmucNetworkIT {
     private static final String SET_UP_TIMED_OUT = "The connection attempt timed out after";
     private static final String SET_UP_STARTED = "Creating new session...";
     private static final String SET_UP_COMPLETED = "Created a new session.";
+    // The domains (local, then remote) that each of those lines names. The rooms federate between the group chat
+    // services, so the domains are subdomains of the servers' domains (conference.xmpp1..., for example).
+    static final Pattern SET_UP_TIMED_OUT_DOMAINS = Pattern.compile("XMPP domain '([^']+)' \\(from '([^']+)'\\)");
+    static final Pattern SET_UP_STARTED_DOMAINS = Pattern.compile("\\{(\\S+) -> (\\S+)}");
+    static final Pattern SET_UP_COMPLETED_DOMAINS = Pattern.compile("Authenticate local domain: '([^']+)' to remote domain: '([^']+)'");
 
     // The Openfire issue that a set-up timing out over a very slow link is (outside FMUC).
     private static final String SET_UP_TIMEOUT_ISSUE = "OF-3515";
@@ -887,16 +892,31 @@ public class FmucOutageScenarioIT extends BaseFmucNetworkIT {
             final String remote = XMPP1_DOMAIN.equals(local) ? XMPP2_DOMAIN : XMPP1_DOMAIN;
             final SetUpLines earlier = before.get(local);
             final long started = newSetUpLines(local, SET_UP_STARTED, earlier.started()).stream()
-                    .filter(line -> line.contains(local + " -> " + remote)).count();
+                    .filter(line -> names(line, SET_UP_STARTED_DOMAINS, 1, 2, local, remote)).count();
             final long timedOut = newSetUpLines(local, SET_UP_TIMED_OUT, earlier.timedOut()).stream()
-                    .filter(line -> line.contains("XMPP domain '" + remote + "' (from '" + local + "')")).count();
+                    .filter(line -> names(line, SET_UP_TIMED_OUT_DOMAINS, 2, 1, local, remote)).count();
             final long completed = newSetUpLines(local, SET_UP_COMPLETED, earlier.completed()).stream()
-                    .filter(line -> line.contains("to remote domain: '" + remote + "'")).count();
+                    .filter(line -> names(line, SET_UP_COMPLETED_DOMAINS, 1, 2, local, remote)).count();
+            logger.info("Session set-up from {} to {} since before the outage: {} attempt(s) started, {} timed out, {} completed.", local, remote,
+                    started, timedOut, completed);
             if (started > 0 && timedOut > 0 && completed == 0) {
                 return Optional.of(local + " to " + remote + ": " + started + " attempt(s) started, " + timedOut + " timed out, none completed");
             }
         }
         return Optional.empty();
+    }
+
+    /**
+     * Whether a log line names, in the given groups of a pattern, a local domain of one server and a remote domain of
+     * the other: the server's own domain or a subdomain of it, such as that of its group chat service.
+     */
+    static boolean names(final String line, final Pattern domains, final int localGroup, final int remoteGroup, final String local, final String remote) {
+        final Matcher matcher = domains.matcher(line);
+        return matcher.find() && ofServer(matcher.group(localGroup), local) && ofServer(matcher.group(remoteGroup), remote);
+    }
+
+    private static boolean ofServer(final String domain, final String server) {
+        return domain.equals(server) || domain.endsWith("." + server);
     }
 
     private void assertDelivered(final String what, final Sent sent, final Map<String, List<Instant>> seen, final int lossAllowed) {
