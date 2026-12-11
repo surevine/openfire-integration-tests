@@ -182,6 +182,9 @@ public class FederatedTestEnvironment {
     public static final String UNFEDERATED_ROOM_1 = "muc1@" + CONFERENCE_SUBDOMAIN + FederatedTestEnvironment.XMPP1_DOMAIN;
     public static final String UNFEDERATED_ROOM_2 = "muc3@" + CONFERENCE_SUBDOMAIN + FederatedTestEnvironment.XMPP2_DOMAIN;
 
+    // The conference service of the first server, whose rooms reach the fake FMUC node over the server-to-server connection.
+    public static final String CONFERENCE_SERVICE_1 = CONFERENCE_SUBDOMAIN + FederatedTestEnvironment.XMPP1_DOMAIN;
+
     /**
      * The address of the room on the fake FMUC node ({@link #FMUC_PEER_COMPONENT_DOMAIN}) that may join muc2: fmuc.sql
      * lists it, and only it, as a room that may join muc2 (fmucInboundNodes), so that the tests of what a joining room

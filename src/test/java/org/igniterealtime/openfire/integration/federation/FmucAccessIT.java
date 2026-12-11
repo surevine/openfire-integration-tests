@@ -330,7 +330,7 @@ public class FmucAccessIT extends BaseFmucIT {
      * @return when it asked
      */
     private Instant askToJoinAsUnlistedRoom() throws Exception {
-        node = FakeFmucNode.connect(fmucPeerComponentAddress(), FMUC_PEER_COMPONENT_DOMAIN, FMUC_PEER_COMPONENT_SECRET);
+        node = connectFakeNode();
         final Instant asked = Instant.now();
         node.sendJoin(UNLISTED_NODE_ROOM, FEDERATED_ROOM_1, nodeOccupantNickname(), nodeOccupantAddress(),
                 MUCRole.participant.name(), MUCAffiliation.none.name());

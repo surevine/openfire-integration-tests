@@ -475,7 +475,7 @@ public class FmucForgedSenderIT extends BaseFmucIT {
         Assertions.assertTrue(observer.awaitOccupant(peer.nickname, true, DELIVERY_TIMEOUT),
                 observer.nickname + " in muc2 did not see " + peer.nickname + " of muc4 in the room, so the test could not show anything.");
 
-        node = FakeFmucNode.connect(fmucPeerComponentAddress(), FMUC_PEER_COMPONENT_DOMAIN, FMUC_PEER_COMPONENT_SECRET);
+        node = connectFakeNode();
         final NodeOccupant mallory = new NodeOccupant("mallory-" + shortId(), "mallory@" + FakeFmucNode.REMOTE_USER_DOMAIN + "/fake");
         nodeOccupants.add(mallory);
         node.sendJoin(NODE_ROOM, FEDERATED_ROOM_1, mallory.nickname(), mallory.address(), MUCRole.participant.name(), MUCAffiliation.none.name());

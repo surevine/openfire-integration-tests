@@ -52,7 +52,7 @@ public abstract class BaseFmucWireIT extends BaseFmucIT {
     protected FakeFmucNode node;
 
     protected void connectNode() throws Exception {
-        node = FakeFmucNode.connect(fmucPeerComponentAddress(), FMUC_PEER_COMPONENT_DOMAIN, FMUC_PEER_COMPONENT_SECRET);
+        node = connectFakeNode();
     }
 
     protected void closeNode() {

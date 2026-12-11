@@ -89,6 +89,11 @@ public abstract class BaseFmucIT extends BaseFederationIT {
     // Time for a line to appear in a server's log once what it records has happened.
     protected static final Duration SERVER_LOG_TIMEOUT = Duration.ofSeconds(10);
 
+    // Time for the first server to deliver to a fake FMUC node that has just connected: long enough for an attempt to
+    // connect to the node's domain, begun before the node connected, to be given up (the server's connection timeout is
+    // 10 seconds) and a new one to succeed.
+    private static final Duration FAKE_NODE_REACHABLE_TIMEOUT = Duration.ofSeconds(30);
+
     // How often an await checks its condition. Fine enough not to add noticeably to the time a stanza takes, coarse
     // enough not to load the test machine.
     private static final Duration POLL_INTERVAL = Duration.ofMillis(100);
@@ -180,6 +185,37 @@ public abstract class BaseFmucIT extends BaseFederationIT {
      */
     protected static String newPrefix() {
         return "fmuc-" + UUID.randomUUID() + "-";
+    }
+
+    /**
+     * Connects the fake FMUC node as an external component of the second server, and returns once the conference
+     * service of the first server delivers to it ({@link FakeFmucNode#awaitReachableFrom}).
+     *
+     * Each test connects a node of its own, so between two tests nothing serves the node's domain. A stanza of an earlier
+     * node that reaches the first server late (one that the second server sends again after a server-to-server
+     * connection was lost, as it does with Stream Management) makes a room answer that domain then, and the first
+     * server's attempt to connect to it is given up only after its connection timeout. Whatever a room sends the new
+     * node meanwhile is returned with an error, which the room reads as a failed link to the node. Waiting here keeps a
+     * test from starting inside that window.
+     *
+     * @throws AssertionError if the first server does not deliver to the node in time
+     */
+    protected static FakeFmucNode connectFakeNode() throws Exception {
+        final FakeFmucNode connected = FakeFmucNode.connect(fmucPeerComponentAddress(), FMUC_PEER_COMPONENT_DOMAIN, FMUC_PEER_COMPONENT_SECRET);
+        final boolean reachable;
+        try {
+            reachable = connected.awaitReachableFrom(CONFERENCE_SERVICE_1, FAKE_NODE_REACHABLE_TIMEOUT);
+        } catch (Exception e) {
+            connected.close();
+            throw e;
+        }
+        if (!reachable) {
+            connected.close();
+        }
+        Assertions.assertTrue(reachable, "The conference service of the first server did not deliver to the fake FMUC node "
+                + FMUC_PEER_COMPONENT_DOMAIN + " within " + FAKE_NODE_REACHABLE_TIMEOUT.toSeconds() + " seconds of the node connecting, "
+                + "so the test could not show anything.");
+        return connected;
     }
 
     /**

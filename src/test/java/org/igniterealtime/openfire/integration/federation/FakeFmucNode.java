@@ -33,6 +33,7 @@ import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
@@ -108,6 +109,11 @@ public class FakeFmucNode implements AutoCloseable {
     // How long nothing more must arrive from the joined room after a subject message, for the answer to a request to
     // join to be complete. The room sends the whole answer at once, within milliseconds.
     private static final Duration JOIN_RESPONSE_QUIET = Duration.ofSeconds(1);
+
+    // How long the node waits for the answer to one request of awaitReachableFrom before it sends another. An answer
+    // that the server held while it was failing to connect to the node's domain is dropped, not returned, so the node
+    // asks again rather than waiting for it.
+    private static final Duration REACHABILITY_ATTEMPT = Duration.ofSeconds(2);
 
     private final String domain;
     private final Socket socket;
@@ -331,6 +337,46 @@ public class FakeFmucNode implements AutoCloseable {
         final String id = "fake-probe-" + UUID.randomUUID();
         write("<iq type='get' id='" + id + "' from='" + escape(room(room)) + "' to='" + escape(peerRoom) + "'><ping xmlns='" + PING_NAMESPACE + "'/></iq>");
         return id;
+    }
+
+    /**
+     * Waits until a service of the other server delivers to the node: sends a service discovery request from the node's
+     * domain to the service, and another each time no answer arrives within a short attempt, until an answer (a result
+     * or an error) to any of them arrives.
+     *
+     * The answer travels over the other server's server-to-server connection to the node's domain, as everything that
+     * the service's rooms send the node does. When nothing served that domain a moment ago (between two tests, each of
+     * which connects a node of its own), the other server may still be trying to connect to it, for example to answer a
+     * stanza of an earlier node that reached it late. Such an attempt is given up only after the server's connection
+     * timeout, and whatever the server sends the domain in the meantime is returned with an error, which a room reads as
+     * a failed link to the node. A test that waits for this answer starts only once the other server delivers to the
+     * node.
+     *
+     * @param service the address of the service, such as the conference service of the other server
+     * @param timeout how long to wait in all
+     * @return whether an answer arrived in time
+     * @throws IOException if a request cannot be sent
+     * @throws InterruptedException if the thread is interrupted while waiting
+     */
+    public boolean awaitReachableFrom(final String service, final Duration timeout) throws IOException, InterruptedException {
+        final Set<String> requests = ConcurrentHashMap.newKeySet();
+        final Instant deadline = Instant.now().plus(timeout);
+        int attempts = 0;
+        while (Instant.now().isBefore(deadline)) {
+            final String id = "fake-reachable-" + UUID.randomUUID();
+            requests.add(id);
+            attempts++;
+            write("<iq type='get' id='" + id + "' from='" + escape(domain) + "' to='" + escape(service) + "'><query xmlns='" + DISCO_INFO_NAMESPACE + "'/></iq>");
+            final Duration left = Duration.between(Instant.now(), deadline);
+            final Optional<Stanza> answer = await(stanza -> stanza instanceof IQ iq && (iq.getType() == IQ.Type.result || iq.getType() == IQ.Type.error)
+                    && requests.contains(iq.getStanzaId()), left.compareTo(REACHABILITY_ATTEMPT) < 0 ? left : REACHABILITY_ATTEMPT);
+            if (answer.isPresent()) {
+                logger.info("Fake FMUC node {}: {} delivers to it (answered request {} of {}).", domain, service, answer.get().getStanzaId(), attempts);
+                return true;
+            }
+        }
+        logger.warn("Fake FMUC node {}: {} answered none of {} requests within {}.", domain, service, attempts, timeout);
+        return false;
     }
 
     /**

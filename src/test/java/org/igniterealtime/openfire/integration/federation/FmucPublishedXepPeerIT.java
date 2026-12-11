@@ -110,6 +110,23 @@ public class FmucPublishedXepPeerIT extends BaseFmucWireIT {
     }
 
     /**
+     * user4 joins muc4, then user1 joins muc2, which asks muc4 to join it; returns once user1 sees user4, that is once
+     * muc2's join of muc4 has completed (R10).
+     *
+     * muc4's answer can hold a history message that muc2 no longer keeps (one that dropped out of its history as later
+     * messages arrived). muc2 merges such a message into its history and passes it on to every other federated room
+     * (R36). A test that reads everything muc2 sends a joining room waits for this first, so that nothing that muc2 passes
+     * on from muc4's answer arrives among it.
+     */
+    private Occupant memberJoinsMuc2JoinedToMuc4() throws Exception {
+        final Occupant peer = join(XMPP2_PORT, XMPP2_DOMAIN, USER_4, PASSWORD, FEDERATED_ROOM_2, USER_4 + "-" + shortId(), MucEnterConfiguration.Builder::requestNoHistory);
+        final Occupant member = memberJoinsMuc2();
+        Assertions.assertTrue(member.awaitOccupant(peer.nickname, true, FEDERATION_TIMEOUT), member.nickname + " in muc2 did not see "
+                + peer.nickname + " of muc4, so muc2 did not complete its join of muc4 and the test could not show anything.");
+        return member;
+    }
+
+    /**
      * The node's room asks to join muc2 as a peer of the published XEP does (no marker, no timestamp), with an occupant
      * of the given role, and the answer is awaited.
      */
@@ -163,7 +180,7 @@ public class FmucPublishedXepPeerIT extends BaseFmucWireIT {
     @Tag("fmuc-R9")
     @Tag("fmuc-R16")
     void answerToAPeerOfThePublishedXepHasEverythingSuchAPeerReads() throws Exception {
-        final Occupant member = memberJoinsMuc2();
+        final Occupant member = memberJoinsMuc2JoinedToMuc4();
 
         final FakeFmucNode.JoinResponse response = nodeJoinsMuc2(member, "participant");
 
