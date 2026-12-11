@@ -272,8 +272,8 @@ public class LinkConditionsSmokeIT extends BaseFederationIT {
     @Test
     void presetsSlowTheRoundTrip() throws Exception {
         requireNetem();
-        final Map<String, LinkConditions> presets = Map.of("satellite", LinkConditions.SATELLITE, "64 kbit/s", LinkConditions.NARROWBAND_64K,
-                "2.4 kbit/s radio", LinkConditions.RADIO);
+        final Map<String, LinkConditions> presets = Map.of("300 ms at 1 Mbit/s", LinkConditions.HIGH_LATENCY_1M, "64 kbit/s", LinkConditions.NARROWBAND_64K,
+                "2.4 kbit/s", LinkConditions.NARROWBAND_2_4K);
         final List<org.junit.jupiter.api.function.Executable> assertions = new ArrayList<>();
         for (final Map.Entry<String, LinkConditions> preset : presets.entrySet()) {
             setLinkConditions(preset.getValue());

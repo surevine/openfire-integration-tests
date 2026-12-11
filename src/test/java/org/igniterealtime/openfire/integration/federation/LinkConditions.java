@@ -54,9 +54,9 @@ public record LinkConditions(Duration latency, Duration jitter, long bandwidthBi
     public static final LinkConditions NONE = new LinkConditions(Duration.ZERO, Duration.ZERO, 0, 0, 0, null);
 
     /**
-     * A geostationary satellite link: 300 ms one way, 20 ms of jitter, 1 Mbit/s, 0.5% loss.
+     * A link with a long delay and a fair bandwidth: 300 ms one way, 20 ms of jitter, 1 Mbit/s, 0.5% loss.
      */
-    public static final LinkConditions SATELLITE = NONE.withLatency(Duration.ofMillis(300)).withJitter(Duration.ofMillis(20))
+    public static final LinkConditions HIGH_LATENCY_1M = NONE.withLatency(Duration.ofMillis(300)).withJitter(Duration.ofMillis(20))
             .withBandwidth(1_000_000).withLoss(0.5);
 
     /**
@@ -66,9 +66,9 @@ public record LinkConditions(Duration latency, Duration jitter, long bandwidthBi
             .withBandwidth(64_000).withLoss(0.5);
 
     /**
-     * A 2.4 kbit/s radio link: 500 ms one way, 100 ms of jitter, 1% loss.
+     * A 2.4 kbit/s link: 500 ms one way, 100 ms of jitter, 1% loss.
      */
-    public static final LinkConditions RADIO = NONE.withLatency(Duration.ofMillis(500)).withJitter(Duration.ofMillis(100))
+    public static final LinkConditions NARROWBAND_2_4K = NONE.withLatency(Duration.ofMillis(500)).withJitter(Duration.ofMillis(100))
             .withBandwidth(2_400).withLoss(1);
 
     /**

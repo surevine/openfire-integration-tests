@@ -25,6 +25,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -39,7 +40,9 @@ import static org.igniterealtime.openfire.integration.federation.FederatedTestEn
  * is that of the run (the profile fmuc-stream-management).
  *
  * A link that stays up must not look like a failure: no server logs an interruption of federation, no occupant is shown
- * leaving, and every message and status change arrives, once. A join completes, within the join timeout. That is what
+ * leaving, and every message and status change arrives, once. A join completes: within the join timeout where the link
+ * carries its answer in that time, and otherwise with one join request, its answer progressing (the join timeout bounds
+ * the time without progress, not the length of a join). That is what
  * each scenario asserts; everything else (bytes per message, status change and join, the join requests that a join
  * took, delays, what the link dropped) is recorded in the results file ({@link FmucMetrics}), with the far side and the
  * direction in the configuration column. Everything is recorded before anything is asserted, so a failing scenario
@@ -90,13 +93,19 @@ public class FmucLinkQualityScenarioIT extends BaseFmucNetworkIT {
     private static final Duration BUSY_INTERVAL = Duration.ofMillis(500);
     private static final int BUSY_STATUS_CHANGES = 10;
 
-    // A join over a 2.4 kbit/s radio link: the small room of the cost floor (5 occupants, 4 on the far side, and 25
-    // messages of history), watched for long enough for its answer to cross at that rate, then a few messages each way.
-    private static final int RADIO_OCCUPANTS = 4;
-    private static final int RADIO_HISTORY = 25;
-    private static final Duration RADIO_JOIN_OBSERVATION = Duration.ofSeconds(150);
-    private static final int RADIO_MESSAGES = 2;
-    private static final Duration RADIO_INTERVAL = Duration.ofSeconds(5);
+    // A join over a 2.4 kbit/s link: the small room of the cost floor (5 occupants, 4 on the far side, and 25 messages
+    // of history), watched for long enough for its answer to cross at that rate, with a few messages said in the far
+    // room while it crosses, one every interval, then a few messages each way.
+    private static final int SLOW_LINK_OCCUPANTS = 4;
+    private static final int SLOW_LINK_HISTORY = 25;
+    private static final Duration SLOW_LINK_JOIN_OBSERVATION = Duration.ofSeconds(150);
+    private static final int SLOW_LINK_MESSAGES_DURING_JOIN = 3;
+    private static final int SLOW_LINK_MESSAGES = 2;
+    private static final Duration SLOW_LINK_INTERVAL = Duration.ofSeconds(5);
+
+    // The words with which the joining server logs that it gave up a join because nothing of the answer arrived for the
+    // join timeout (FMUCCause.JOIN_TIMEOUT, in "The join request to '...' failed: ...").
+    private static final String JOIN_GIVEN_UP = "no complete answer within the join timeout";
 
     // Loss with jitter and reordering: 300 ms each way, varying by up to 150 ms either side, 5% of packets lost and 10%
     // reordered. Messages both ways, two a second in all.
@@ -257,25 +266,60 @@ public class FmucLinkQualityScenarioIT extends BaseFmucNetworkIT {
     }
 
     /**
-     * A join over a 2.4 kbit/s radio link (500 ms each way, 100 ms of jitter, 1% loss) of the cost floor's small room:
-     * its answer is larger than the link carries in the join timeout, so this records whether the join completes, how
-     * long it takes and how often it is tried, and whether a few messages then cross. The requirement is the same as on
-     * any link that stays up: the join completes, and nothing is declared failed while it is still being delivered.
+     * A join over a very slow link, 2.4 kbit/s (500 ms each way, 100 ms of jitter, 1% loss), of the cost floor's small
+     * room, while the far room's occupants speak. The answer is larger than the link carries in the join timeout, which
+     * bounds the time without progress, not the length of the join: the join completes while its answer keeps arriving,
+     * however long that takes. So one join request is sent (none is repeated while the answer progresses), nothing of
+     * the answer goes without progress for the join timeout (the joining server gives up no join), every message said in
+     * the far room before the join (its history) and during it reaches the near user once, and a few messages then
+     * cross both ways, with no interruption of federation and no occupant shown leaving.
      */
     @ParameterizedTest(name = "{0}")
     @EnumSource(Peer.class)
     @Tag("fmuc-xep-C1")
     @Tag("fmuc-xep-C12")
-    @DisplayName("C1, C12: a room joins over a 2.4 kbit/s link without looking failed")
-    void joinOverARadioLink(final Peer peer) throws Exception {
-        final FarSide far = farSide(peer, RADIO_OCCUPANTS, RADIO_HISTORY, true);
-
-        setConditions(LinkConditions.RADIO);
+    @DisplayName("C1, C12: over a 2.4 kbit/s link a room joins with one request, its answer progressing, and nothing is lost")
+    void joinOverAVerySlowLink(final Peer peer) throws Exception {
+        // Arrange
+        final FarSide far = farSide(peer, SLOW_LINK_OCCUPANTS, SLOW_LINK_HISTORY, true);
+        setConditions(LinkConditions.NARROWBAND_2_4K);
         final int interruptionsBefore = federationInterruptions();
-        final Join join = joinOverTheLink(far, RADIO_JOIN_OBSERVATION);
-        final Traffic traffic = exchange(far, join.near(), RADIO_MESSAGES, RADIO_INTERVAL, 0, 0);
+        final List<String> joinsGivenUpBefore = serverLogLinesContaining(XMPP1_DOMAIN, JOIN_GIVEN_UP);
 
-        recordAndAssert(peer, interruptionsBefore, join, traffic);
+        // Act: the far room's occupants speak while the join is under way, watched by the near user from its start.
+        final AtomicReference<Watch> nearWatch = new AtomicReference<>();
+        final Sent saidDuringJoin = new Sent();
+        final Join join = joinOverTheLink(far, SLOW_LINK_JOIN_OBSERVATION, near -> {
+            nearWatch.set(watch(near));
+            for (int i = 0; i < SLOW_LINK_MESSAGES_DURING_JOIN; i++) {
+                Thread.sleep(SLOW_LINK_INTERVAL.toMillis());
+                far.say(i, saidDuringJoin);
+            }
+        });
+        final Traffic traffic = exchange(far, join.near(), nearWatch.get(), SLOW_LINK_MESSAGES, SLOW_LINK_INTERVAL, 0, 0);
+        awaitSeen(nearWatch.get(), far.history, false, DELIVERY_WAIT);
+        awaitSeen(nearWatch.get(), saidDuringJoin, false, DELIVERY_WAIT);
+        final List<String> joinsGivenUp = newServerLogLines(XMPP1_DOMAIN, JOIN_GIVEN_UP, joinsGivenUpBefore).stream()
+                .filter(line -> line.contains("(room: '" + far.nearRoom() + "')")).toList();
+
+        // Record, then assert.
+        recordDelivery(configuration(peer, "history to the near side"), far.history, nearWatch.get());
+        recordDelivery(configuration(peer, "messages said during the join to the near side"), saidDuringJoin, nearWatch.get());
+        final List<Executable> slowJoin = new ArrayList<>();
+        slowJoin.add(() -> Assertions.assertTrue(join.time().isPresent(), "The join over " + conditionsLabel() + " must complete while its "
+                + "answer keeps arriving; it did not complete within " + SLOW_LINK_JOIN_OBSERVATION.toSeconds() + " s, with " + join.requests()
+                + " join request(s) on the link."));
+        if (!isS2sTls()) {
+            // The join requests are counted from the capture, which reads stanzas only with server-to-server TLS off.
+            slowJoin.add(() -> Assertions.assertEquals(1, join.requests(), "One join request must be sent while its answer progresses: a "
+                    + "request repeated over a slow link makes the far side start its answer again."));
+        }
+        slowJoin.add(() -> Assertions.assertEquals(List.of(), joinsGivenUp, "No gap without progress in the answer may reach the join "
+                + "timeout of " + JOIN_TIMEOUT.toSeconds() + " s while the answer crosses " + conditionsLabel() + ": the joining server gave up "
+                + "a join."));
+        slowJoin.add(() -> assertDeliveredOnce("message of the far room's history", far.history, nearWatch.get().bodies));
+        slowJoin.add(() -> assertDeliveredOnce("message said in the far room during the join", saidDuringJoin, nearWatch.get().bodies));
+        recordAndAssert(peer, interruptionsBefore, join, false, traffic, slowJoin);
     }
 
     /**
@@ -374,9 +418,8 @@ public class FmucLinkQualityScenarioIT extends BaseFmucNetworkIT {
             warmTheLink(far);
         }
         far.addOccupants(occupants);
-        final Sent said = new Sent();
         for (int i = 0; i < history; i++) {
-            far.say(0, said);
+            far.say(0, far.history);
         }
         return far;
     }
@@ -386,6 +429,8 @@ public class FmucLinkQualityScenarioIT extends BaseFmucNetworkIT {
      */
     private abstract class FarSide {
         final List<String> nicknames = new ArrayList<>();
+        // The messages said before the rooms federate, which the far room's history holds.
+        final Sent history = new Sent();
 
         abstract Peer peer();
 
@@ -601,11 +646,28 @@ public class FmucLinkQualityScenarioIT extends BaseFmucNetworkIT {
      * formed (after the answer's last stanza, the subject), or the observation ends.
      */
     private Join joinOverTheLink(final FarSide far, final Duration observation) throws Exception {
+        return joinOverTheLink(far, observation, near -> { });
+    }
+
+    /**
+     * What a scenario does as soon as the near user has joined, while the join over the link is under way.
+     */
+    @FunctionalInterface
+    private interface WhileJoining {
+        void run(Occupant near) throws Exception;
+    }
+
+    /**
+     * As {@link #joinOverTheLink(FarSide, Duration)}, doing something as soon as the near user has joined and before
+     * waiting for the federation to form; the join is timed from before the near user joined.
+     */
+    private Join joinOverTheLink(final FarSide far, final Duration observation, final WhileJoining whileJoining) throws Exception {
         final String name = "join-" + far.peer().name().toLowerCase();
         final Window window = startWindow(name);
         final Instant start = Instant.now();
         final Occupant near = join(XMPP1_PORT, XMPP1_DOMAIN, USER_1, PASSWORD, far.nearRoom(), USER_1 + "-" + shortId(),
                 MucEnterConfiguration.Builder::requestNoHistory);
+        whileJoining.run(near);
         final Optional<Duration> time = awaitFederated(far, start, observation);
         final Outcome outcome = window.end();
         final int requests = (int) outcome.units().stream()
@@ -647,7 +709,14 @@ public class FmucLinkQualityScenarioIT extends BaseFmucNetworkIT {
      */
     private Traffic exchange(final FarSide far, final Occupant near, final int messagesEachWay, final Duration interval,
                              final int nearStatusChanges, final int farStatusChanges) throws Exception {
-        final Watch nearWatch = watch(near);
+        return exchange(far, near, watch(near), messagesEachWay, interval, nearStatusChanges, farStatusChanges);
+    }
+
+    /**
+     * As {@link #exchange(FarSide, Occupant, int, Duration, int, int)}, with the near user already watched.
+     */
+    private Traffic exchange(final FarSide far, final Occupant near, final Watch nearWatch, final int messagesEachWay, final Duration interval,
+                             final int nearStatusChanges, final int farStatusChanges) throws Exception {
         final Watch farWatch = far.watcher();
         final Window window = startWindow("traffic-" + far.peer().name().toLowerCase());
         final Sent toFar = new Sent();
@@ -690,6 +759,19 @@ public class FmucLinkQualityScenarioIT extends BaseFmucNetworkIT {
      * server logged an interruption of federation, and no occupant was shown leaving.
      */
     private void recordAndAssert(final Peer peer, final int interruptionsBefore, final Join join, final Traffic traffic) throws Exception {
+        recordAndAssert(peer, interruptionsBefore, join, true, traffic, List.of());
+    }
+
+    /**
+     * As {@link #recordAndAssert(Peer, int, Join, Traffic)}, with what a scenario asserts of its own.
+     *
+     * @param withinJoinTimeout whether the join must complete within the join timeout, which holds where the link
+     *                          carries the answer in that time; a scenario on a slower link asserts what holds there
+     *                          among its own expectations
+     * @param ownExpectations   asserted with the others, after everything is recorded
+     */
+    private void recordAndAssert(final Peer peer, final int interruptionsBefore, final Join join, final boolean withinJoinTimeout,
+                                 final Traffic traffic, final List<Executable> ownExpectations) throws Exception {
         if (join != null) {
             final Map<Metric, Double> values = new LinkedHashMap<>();
             values.put(Metric.JOIN_TIME, join.time().map(time -> (double) time.toMillis()).orElse(Double.NaN));
@@ -716,8 +798,8 @@ public class FmucLinkQualityScenarioIT extends BaseFmucNetworkIT {
         record(configuration(peer, ""), Map.of(Metric.FALSE_FAILURES, (double) falseFailures));
         recordOccupantChanges(configuration(peer, ""));
 
-        final List<Executable> expectations = new ArrayList<>();
-        if (join != null) {
+        final List<Executable> expectations = new ArrayList<>(ownExpectations);
+        if (join != null && withinJoinTimeout) {
             expectations.add(() -> Assertions.assertTrue(join.time().isPresent() && join.time().get().compareTo(JOIN_TIMEOUT) <= 0,
                     "The join over " + conditionsLabel() + " must complete within the join timeout of " + JOIN_TIMEOUT.toSeconds() + " s; it "
                             + join.time().map(time -> "took " + time.toMillis() + " ms").orElse("did not complete while it was watched")

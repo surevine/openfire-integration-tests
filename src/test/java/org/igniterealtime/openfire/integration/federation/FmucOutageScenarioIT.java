@@ -2,6 +2,7 @@ package org.igniterealtime.openfire.integration.federation;
 
 import org.igniterealtime.openfire.integration.federation.FmucMetrics.Metric;
 import org.jivesoftware.smack.AbstractXMPPConnection;
+import org.jivesoftware.smack.packet.Presence;
 import org.jivesoftware.smackx.muc.MucEnterConfiguration;
 import org.jivesoftware.smackx.muc.MultiUserChat;
 import org.jivesoftware.smackx.muc.MultiUserChatManager;
@@ -9,8 +10,10 @@ import org.jivesoftware.smackx.xdata.form.FillableForm;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Assertions;
+import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Named;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
@@ -30,10 +33,12 @@ import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
@@ -43,16 +48,19 @@ import static org.igniterealtime.openfire.integration.federation.FederatedTestEn
 /**
  * FMUC through outages of the link between the servers: a link that goes down and up in turn, a node cut off for
  * minutes and for longer, a silent loss of the link set against a clean close of its connections, an outage over a
- * satellite or radio link, and several rooms federated over one link through an outage.
+ * slow link (long delay, or 2.4 kbit/s), and several rooms federated over one link through an outage.
  *
  * As in {@link FmucLinkQualityScenarioIT}, the single-room scenarios are run with the far side played by the second
  * Openfire server (muc2 on the first server joins muc4) and by the reference node that follows only the published XEP
  * ({@link PublishedXepNode}; muc1 on the first server joins a room of the node). The reference node never repairs a
- * federation: once Openfire has found the link failed, the node takes Openfire's join request as one more occupant and
- * does not answer it, and nothing said while the link was down is sent later, so after an outage that Openfire noticed
- * it does not recover. The scenarios that only make that outage longer or slower (the long outage and the outage over
- * a slow link), and the several rooms, are therefore run with the second Openfire server only. Stream Management is
- * that of the run.
+ * federation, because XEP-0289 defines no rejoin or resynchronisation: once Openfire has found the link failed, the
+ * node takes Openfire's join request as one more occupant and does not answer it, and nothing said while the link was
+ * down is sent later, so after an outage that Openfire noticed the federation does not recover. With that node as the
+ * far side, the outage of minutes therefore asserts what Openfire still does (it finds out that the link went, asks the
+ * node to join again once the link is back, and logs nothing false), records the loss of what was said during the
+ * outage as the known limitation, and asserts that nothing that does arrive is shown twice. The scenarios that only make
+ * that outage longer or slower (the long outage and the outage over a slow link), and the several rooms, are run with
+ * the second Openfire server only. Stream Management is that of the run.
  *
  * Two kinds of outage. In a silent loss the relay holds everything that it relays, without closing any connection
  * ({@link FederatedTestEnvironment#holdRelayed}), as a network that stops carrying traffic does; when the outage ends
@@ -66,7 +74,8 @@ import static org.igniterealtime.openfire.integration.federation.FederatedTestEn
  * has occupants on both sides speak during the outage, brings it back, and then watches for {@link #RECOVERY_WAIT}.
  * What it records: the time from the start of the outage to each Openfire server logging that the link failed
  * (detection), the time from the restoration to the first message sent after it being seen on the other side
- * (recovery), and to the last message sent during the outage being seen (repair); what was lost or shown twice of the
+ * (recovery; a status change that reaches the reference node only inside a join request that it does not answer is not
+ * a recovery), and to the last message sent during the outage being seen (repair); what was lost or shown twice of the
  * messages sent during the outage; the bytes that the link carried from the restoration to the end of the observation,
  * the messages that measured the recovery left out (the catch-up); and what occupants were shown of the other side
  * leaving and returning. A server that logs an interruption of federation during the outage, or before the federation
@@ -88,7 +97,10 @@ import static org.igniterealtime.openfire.integration.federation.FederatedTestEn
  * Openfire gives up setting up an outgoing server-to-server session after xmpp.server.session.initialise-timeout (10
  * seconds by default). A clean close over a slow link needs a new session, so {@link #outageOverASlowLink} runs each
  * slow link once at the default and once with the timeout raised to 60 seconds on both servers, and sets it back to
- * the default afterwards.
+ * the default afterwards. A dialback set-up over the 2.4 kbit/s link takes longer than the default, which is Openfire
+ * issue OF-3515 (outside FMUC): where the federation does not recover and the servers' logs show that a direction
+ * between them had its set-up attempts timed out and none completed, the case is aborted with a message naming
+ * OF-3515 instead of failing; any other failure fails it.
  *
  * The sizes (occupants, messages, durations) are the constants below. Message bodies are 80 characters, as in the cost
  * floor. With the default long outage the class takes about an hour.
@@ -168,7 +180,21 @@ public class FmucOutageScenarioIT extends BaseFmucNetworkIT {
     // of a line of its log, as the lines of FederatedTestEnvironment.serverLogLinesContaining give it (after the line
     // number). The servers' containers keep UTC.
     private static final String LINK_FAILED = "The link to '";
-    private static final Pattern LOG_LINE_TIME = Pattern.compile("^\\d+:(\\d{4}\\.\\d{2}\\.\\d{2} \\d{2}:\\d{2}:\\d{2}\\.\\d{3})");
+    // What a server logs when it gives up setting up an outgoing server-to-server session after the session set-up
+    // timeout (LocalOutgoingServerSession, at WARN, naming the remote domain), when it starts an attempt and when an
+    // attempt produced a session (both at DEBUG, in the name of the logger, which names the domains).
+    private static final String SET_UP_TIMED_OUT = "The connection attempt timed out after";
+    private static final String SET_UP_STARTED = "Creating new session...";
+    private static final String SET_UP_COMPLETED = "Created a new session.";
+
+    // The Openfire issue that a set-up timing out over a very slow link is (outside FMUC).
+    private static final String SET_UP_TIMEOUT_ISSUE = "OF-3515";
+
+    // What the reference node as far side cannot do after an outage that Openfire noticed.
+    private static final String NO_REJOIN_IN_THE_XEP = "known limitation: XEP-0289 defines no rejoin, so the published-XEP node does not "
+            + "answer the join request after the outage and what was said during it is not caught up";
+
+    private static final Pattern LOG_LINE_TIME =Pattern.compile("^\\d+:(\\d{4}\\.\\d{2}\\.\\d{2} \\d{2}:\\d{2}:\\d{2}\\.\\d{3})");
     private static final DateTimeFormatter LOG_TIME_FORMAT = DateTimeFormatter.ofPattern("yyyy.MM.dd HH:mm:ss.SSS").withZone(ZoneOffset.UTC);
 
     // The name of the rooms that the several-rooms scenario creates: this, the run's short id and a number.
@@ -210,8 +236,10 @@ public class FmucOutageScenarioIT extends BaseFmucNetworkIT {
      * A slow link, over which an outage needs a new server-to-server session.
      */
     enum SlowLink {
-        SATELLITE(LinkConditions.SATELLITE),
-        RADIO(LinkConditions.RADIO);
+        /** 300 ms each way at 1 Mbit/s. */
+        HIGH_LATENCY(LinkConditions.HIGH_LATENCY_1M),
+        /** 2.4 kbit/s, 500 ms each way. */
+        NARROWBAND(LinkConditions.NARROWBAND_2_4K);
 
         private final LinkConditions conditions;
 
@@ -390,13 +418,17 @@ public class FmucOutageScenarioIT extends BaseFmucNetworkIT {
     }
 
     /**
-     * An outage of minutes, silent or clean: the federation resumes by itself, the messages said during it reach the
-     * other side once each, and the joining Openfire server finds out that the link went.
+     * An outage of minutes, silent or clean. With the second Openfire server as the far side: the federation resumes by
+     * itself, the messages said during it reach the other side once each, and the joining Openfire server finds out
+     * that the link went. With the reference node that follows only the published XEP, which has no rejoin: the joining
+     * server finds out that the link went and asks the node to join again once the link is back, nothing is logged as
+     * failed afterwards, and nothing that arrives is shown twice; the loss of what was said during the outage is
+     * recorded as the known limitation.
      */
     @ParameterizedTest(name = "{0}, {1}")
     @MethodSource("peersAndOutages")
     @Tag("fmuc-xep-C2")
-    @DisplayName("C2: after minutes offline the federation resumes and what was said arrives once")
+    @DisplayName("C2: after minutes offline the federation resumes and what was said arrives once (published-XEP node: no rejoin, a known limitation)")
     void outageOfMinutes(final Peer peer, final Outage outage) throws Exception {
         final FarSide far = farSide(peer);
         final Occupant near = federate(far);
@@ -409,8 +441,9 @@ public class FmucOutageScenarioIT extends BaseFmucNetworkIT {
     static Stream<Arguments> peersAndOutages() {
         final List<Arguments> arguments = new ArrayList<>();
         for (final Peer peer : Peer.values()) {
+            final String name = peer == Peer.PUBLISHED_XEP_NODE ? peer.label + " (" + NO_REJOIN_IN_THE_XEP + ")" : peer.label;
             for (final Outage outage : Outage.values()) {
-                arguments.add(Arguments.of(peer, outage));
+                arguments.add(Arguments.of(Named.of(name, peer), Named.of(outage.label, outage)));
             }
         }
         return arguments.stream();
@@ -435,26 +468,41 @@ public class FmucOutageScenarioIT extends BaseFmucNetworkIT {
     }
 
     /**
-     * A clean close over a satellite or radio link: the rooms federate over the healthy link, the link is slowed and
-     * then closed for 30 seconds, and the federation must resume over the slow link, which needs a new
+     * A clean close over a slow link (a long delay, or 2.4 kbit/s): the rooms federate over the healthy link, the link
+     * is slowed and then closed for 30 seconds, and the federation must resume over the slow link, which needs a new
      * server-to-server session. Run with Openfire's default session set-up timeout and with it raised to 60 seconds.
+     *
+     * Where the federation does not resume because a direction between the servers could not set up a session within
+     * the set-up timeout (every attempt in it timed out, none completed), the case is aborted as Openfire issue OF-3515
+     * rather than failed: that is the server-to-server layer, not FMUC. Any other failure fails the case.
      */
     @ParameterizedTest(name = "{0}, session set-up timeout {1} s")
     @MethodSource("slowLinksAndTimeouts")
     @Tag("fmuc-xep-C1")
     @Tag("fmuc-xep-C2")
-    @DisplayName("C1, C2: after an outage over a satellite or radio link the federation resumes")
+    @DisplayName("C1, C2: after an outage over a slow link the federation resumes (a set-up timeout is OF-3515)")
     void outageOverASlowLink(final SlowLink link, final String initialiseTimeout) throws Exception {
         initialiseTimeoutChanged = true;
         setOnBothServers(Map.of(INITIALISE_TIMEOUT_PROPERTY, initialiseTimeout));
         final FarSide far = farSide(Peer.OPENFIRE);
         final Occupant near = federate(far);
         setConditions(link.conditions);
+        final Map<String, SetUpLines> setUpBefore = setUpLines();
 
         final OutageRun run = runOutage(far, near, Outage.CLEAN_CLOSE, SLOW_LINK_OUTAGE, SLOW_LINK_OUTAGE_MESSAGES);
 
-        recordAndAssert(Peer.OPENFIRE, Outage.CLEAN_CLOSE.label + ", " + describe(SLOW_LINK_OUTAGE) + ", session set-up timeout "
-                + initialiseTimeout + " s", run);
+        final String what = Outage.CLEAN_CLOSE.label + ", " + describe(SLOW_LINK_OUTAGE) + ", session set-up timeout " + initialiseTimeout + " s";
+        final int falseFailures = recordOutage(Peer.OPENFIRE, what, run);
+        if (run.recovery().isEmpty()) {
+            final Optional<String> setUpTimedOut = setUpNeverCompleted(setUpBefore);
+            logger.info("{} over {}: the federation did not recover; set-up attempts that timed out without one completing: {}.", what,
+                    conditionsLabel(), setUpTimedOut.orElse("none"));
+            Assumptions.assumeTrue(setUpTimedOut.isEmpty(), () -> SET_UP_TIMEOUT_ISSUE + ": the federation did not resume after " + what
+                    + " because no server-to-server session could be set up within the set-up timeout (" + setUpTimedOut.orElse("") + "). "
+                    + "Openfire allows a fixed time for the whole set-up, which a dialback set-up over " + conditionsLabel() + " exceeds; "
+                    + "that is " + SET_UP_TIMEOUT_ISSUE + ", outside FMUC.");
+        }
+        assertOutage(Peer.OPENFIRE, what, run, falseFailures);
     }
 
     static Stream<Arguments> slowLinksAndTimeouts() {
@@ -601,7 +649,8 @@ public class FmucOutageScenarioIT extends BaseFmucNetworkIT {
      * @param toNear                 the messages said on the far side during the outage
      * @param probes                 the status changes that the near side made after the restoration to find out whether
      *                               the federation had recovered (a room keeps no history of them)
-     * @param recovery               from the restoration to the first probe being seen on the far side
+     * @param recovery               from the restoration to the first probe being seen on the far side, other than inside
+     *                               a join request that the far side did not answer
      * @param repair                 from the restoration to the last message said during the outage being seen on the
      *                               other side, if all were
      * @param detection              for each Openfire server, from the start of the outage to its log saying that the link
@@ -610,10 +659,12 @@ public class FmucOutageScenarioIT extends BaseFmucNetworkIT {
      * @param interruptionsBefore    {@link #federationInterruptions()} before the outage
      * @param interruptionsJustified the interruptions logged from the start of the outage until the federation recovered
      *                               (or the observation ended)
+     * @param joinRequestsAfter      with the reference node as the far side, the join requests that it received after the
+     *                               restoration; otherwise empty
      */
     private record OutageRun(Instant restoredAt, Sent toFar, Sent toNear, Sent probes, Optional<Duration> recovery, Optional<Duration> repair,
                              Map<String, Optional<Duration>> detection, Outcome outcome, int interruptionsBefore, int interruptionsJustified,
-                             Watch nearWatch, Watch farWatch) {
+                             Watch nearWatch, Watch farWatch, Optional<Integer> joinRequestsAfter) {
     }
 
     /**
@@ -671,7 +722,7 @@ public class FmucOutageScenarioIT extends BaseFmucNetworkIT {
             // said during the outage that the repair brings across.
             sendStatus(near, probes);
             Thread.sleep(RECOVERY_PROBE_INTERVAL.toMillis());
-            recovery = FmucMetrics.recoveryTime(restoredAt, probes.at, farWatch.statuses);
+            recovery = recoveryTime(far, restoredAt, probes, farWatch);
         }
         awaitSeen(farWatch, toFar, false, remaining(deadline));
         awaitSeen(nearWatch, toNear, false, remaining(deadline));
@@ -687,18 +738,39 @@ public class FmucOutageScenarioIT extends BaseFmucNetworkIT {
         if (far.peer() == Peer.OPENFIRE) {
             detection.put(XMPP2_DOMAIN, detection(XMPP2_DOMAIN, failuresBefore.get(XMPP2_DOMAIN), far.address(), start));
         }
-        logger.info("{} of {} between {} and {}: detected after {}, recovered {} after the restoration, repaired after {}.", outage.label,
-                describe(length), far.nearRoom(), far.address(), detection, recovery, repairTime(restoredAt, said, seen));
+        final Optional<Integer> joinRequestsAfter = far instanceof NodeFarSide node
+                ? Optional.of(node.joinRequestsSince(restoredAt).size()) : Optional.empty();
+        logger.info("{} of {} between {} and {}: detected after {}, recovered {} after the restoration, repaired after {}; join requests "
+                + "received by the reference node after the restoration: {}.", outage.label, describe(length), far.nearRoom(), far.address(),
+                detection, recovery, repairTime(restoredAt, said, seen), joinRequestsAfter.map(String::valueOf).orElse("not applicable"));
         return new OutageRun(restoredAt, toFar, toNear, probes, recovery, repairTime(restoredAt, said, seen), detection, outcome,
-                interruptionsBefore, interruptionsJustified, nearWatch, farWatch);
+                interruptionsBefore, interruptionsJustified, nearWatch, farWatch, joinRequestsAfter);
     }
 
     /**
-     * Records every metric of an outage, then asserts what an outage must leave: the federation resumed, what the
-     * history still holds of what was said during it arrived once each way, the joining server found out that the link
-     * went, and nothing looked failed once the federation had recovered.
+     * From the restoration to the first probe sent after it being seen on the far side. A probe that reaches the
+     * reference node only as the status of a join request does not count: the node takes a join request after a break
+     * as one more occupant joining and does not answer it (the XEP has no rejoin), so seeing it there shows only that
+     * Openfire asked to join again, not that the federation recovered.
      */
-    private void recordAndAssert(final Peer peer, final String what, final OutageRun run) throws Exception {
+    private static Optional<Duration> recoveryTime(final FarSide far, final Instant restoredAt, final Sent probes, final Watch farWatch) {
+        final Set<String> inJoinRequests = far instanceof NodeFarSide node ? node.statusesInJoinRequestsSince(restoredAt) : Set.of();
+        final Map<String, Instant> counted = new LinkedHashMap<>();
+        synchronized (probes.at) {
+            probes.at.forEach((key, at) -> {
+                if (!inJoinRequests.contains(key)) {
+                    counted.put(key, at);
+                }
+            });
+        }
+        return FmucMetrics.recoveryTime(restoredAt, counted, farWatch.statuses);
+    }
+
+    /**
+     * Records every metric of an outage, and returns the number of false failures (interruptions of federation logged
+     * after the federation recovered, or, without recovery, during the settling time).
+     */
+    private int recordOutage(final Peer peer, final String what, final OutageRun run) throws Exception {
         final String configuration = peer.label + "; " + what;
         final long probeBytes = FmucMetrics.bytesOf(run.outcome().units(),
                 unit -> run.probes().keys().stream().anyMatch(unit.text()::contains));
@@ -706,6 +778,7 @@ public class FmucOutageScenarioIT extends BaseFmucNetworkIT {
         values.put(Metric.RECOVERY_TIME, millis(run.recovery()));
         values.put(Metric.REPAIR_TIME, millis(run.repair()));
         values.put(Metric.BYTES_PER_CATCH_UP, (double) (stanzaBytes(run.outcome()) - probeBytes));
+        run.joinRequestsAfter().ifPresent(count -> values.put(Metric.JOIN_REQUESTS, (double) count));
         record(configuration, values);
         for (final Map.Entry<String, Optional<Duration>> detected : run.detection().entrySet()) {
             final String side = XMPP1_DOMAIN.equals(detected.getKey()) ? "the joining server" : "the joined server";
@@ -717,20 +790,103 @@ public class FmucOutageScenarioIT extends BaseFmucNetworkIT {
         final int falseFailures = FmucMetrics.falseFailures(federationInterruptions() - run.interruptionsBefore(), run.interruptionsJustified());
         record(configuration, Map.of(Metric.FALSE_FAILURES, (double) falseFailures));
         recordOccupantChanges(configuration);
+        return falseFailures;
+    }
 
-        // What the history can no longer hold: the messages said during the outage beyond the room's history.
-        final int nearAllowance = Math.max(0, run.toFar().keys().size() - ROOM_HISTORY);
-        final int farAllowance = Math.max(0, run.toNear().keys().size() - ROOM_HISTORY);
+    /**
+     * Records every metric of an outage, then asserts what it must leave ({@link #assertOutage}).
+     */
+    private void recordAndAssert(final Peer peer, final String what, final OutageRun run) throws Exception {
+        final int falseFailures = recordOutage(peer, what, run);
+        assertOutage(peer, what, run, falseFailures);
+    }
+
+    /**
+     * Asserts what an outage must leave. With the second Openfire server as the far side: the federation resumed, what
+     * the history still holds of what was said during it arrived once each way, the joining server found out that the
+     * link went, and nothing looked failed once the federation had recovered. With the reference node, which has no
+     * rejoin ({@link #NO_REJOIN_IN_THE_XEP}): the joining server found out that the link went and asked the node to join
+     * again after the restoration, nothing that arrived was shown twice, and nothing looked failed afterwards; what was
+     * said during the outage is not expected to arrive.
+     */
+    private void assertOutage(final Peer peer, final String what, final OutageRun run, final int falseFailures) {
         final List<Executable> expectations = new ArrayList<>();
-        expectations.add(() -> Assertions.assertTrue(run.recovery().isPresent(), "The federation must resume without an administrator after "
-                + what + " (Q5): no message sent after the link's restoration crossed within " + RECOVERY_WAIT.toSeconds() + " s."));
-        expectations.add(() -> assertDelivered("message sent during the outage to the far side", run.toFar(), run.farWatch().bodies, nearAllowance));
-        expectations.add(() -> assertDelivered("message sent during the outage to the near side", run.toNear(), run.nearWatch().bodies, farAllowance));
+        if (peer == Peer.PUBLISHED_XEP_NODE) {
+            final FmucMetrics.Delivery toFar = FmucMetrics.delivery(run.toFar().at, copy(run.farWatch().bodies));
+            final FmucMetrics.Delivery toNear = FmucMetrics.delivery(run.toNear().at, copy(run.nearWatch().bodies));
+            logger.info("{} with the published-XEP node ({}): of the messages said during the outage, {} of {} to the far side and {} of {} "
+                    + "to the near side were lost.", what, NO_REJOIN_IN_THE_XEP, toFar.lost(), toFar.sent(), toNear.lost(), toNear.sent());
+            expectations.add(() -> Assertions.assertTrue(run.joinRequestsAfter().orElse(0) > 0, "After " + what + " the joining server must ask "
+                    + "the published-XEP node to join again once the link is back; the node received no join request after the restoration."));
+            expectations.add(() -> assertShownOnce("message sent during the outage to the far side (" + NO_REJOIN_IN_THE_XEP + ")",
+                    run.toFar(), run.farWatch().bodies));
+            expectations.add(() -> assertShownOnce("message sent during the outage to the near side (" + NO_REJOIN_IN_THE_XEP + ")",
+                    run.toNear(), run.nearWatch().bodies));
+        } else {
+            // What the history can no longer hold: the messages said during the outage beyond the room's history.
+            final int nearAllowance = Math.max(0, run.toFar().keys().size() - ROOM_HISTORY);
+            final int farAllowance = Math.max(0, run.toNear().keys().size() - ROOM_HISTORY);
+            expectations.add(() -> Assertions.assertTrue(run.recovery().isPresent(), "The federation must resume without an administrator after "
+                    + what + " (Q5): no message sent after the link's restoration crossed within " + RECOVERY_WAIT.toSeconds() + " s."));
+            expectations.add(() -> assertDelivered("message sent during the outage to the far side", run.toFar(), run.farWatch().bodies, nearAllowance));
+            expectations.add(() -> assertDelivered("message sent during the outage to the near side", run.toNear(), run.nearWatch().bodies, farAllowance));
+        }
         expectations.add(() -> Assertions.assertTrue(run.detection().get(XMPP1_DOMAIN).isPresent(), "The joining server must find out that "
                 + "the link was lost (Q4) after " + what + ": " + XMPP1_DOMAIN + " logged no failure of the link."));
         expectations.add(() -> Assertions.assertEquals(0, falseFailures, "No server may log an interruption of federation once the federation "
-                + "has recovered after " + what + "."));
+                + "has recovered after " + what + " (or, where it does not recover, after the observation)."));
         Assertions.assertAll(expectations);
+    }
+
+    private void assertShownOnce(final String what, final Sent sent, final Map<String, List<Instant>> seen) {
+        final FmucMetrics.Delivery delivery = FmucMetrics.delivery(sent.at, copy(seen));
+        Assertions.assertEquals(0, delivery.shownTwice(), "Each " + what + " that arrives must be shown once; " + delivery.shownTwice() + " of "
+                + delivery.sent() + " were shown more than once.");
+    }
+
+    // ---- Server-to-server set-up, for the outage over a slow link ----
+
+    /**
+     * The lines of one server's log about setting up outgoing sessions: attempts started, attempts that timed out, and
+     * attempts that produced a session.
+     */
+    private record SetUpLines(List<String> started, List<String> timedOut, List<String> completed) {
+    }
+
+    /**
+     * The set-up lines of each server's log, by domain.
+     */
+    private static Map<String, SetUpLines> setUpLines() throws Exception {
+        final Map<String, SetUpLines> lines = new LinkedHashMap<>();
+        for (final String domain : List.of(XMPP1_DOMAIN, XMPP2_DOMAIN)) {
+            lines.put(domain, new SetUpLines(serverLogLinesContaining(domain, SET_UP_STARTED), serverLogLinesContaining(domain, SET_UP_TIMED_OUT),
+                    serverLogLinesContaining(domain, SET_UP_COMPLETED)));
+        }
+        return lines;
+    }
+
+    /**
+     * Finds a direction between the servers in which, since the given lines, the sending server started set-up attempts
+     * (so its log records them), at least one timed out after the set-up timeout, and none produced a session. Such a
+     * direction has had no server-to-server session since: the federation cannot recover until one is set up.
+     *
+     * @return a description of the first such direction, or empty if every direction set up a session or none timed out
+     */
+    private static Optional<String> setUpNeverCompleted(final Map<String, SetUpLines> before) throws Exception {
+        for (final String local : List.of(XMPP1_DOMAIN, XMPP2_DOMAIN)) {
+            final String remote = XMPP1_DOMAIN.equals(local) ? XMPP2_DOMAIN : XMPP1_DOMAIN;
+            final SetUpLines earlier = before.get(local);
+            final long started = newServerLogLines(local, SET_UP_STARTED, earlier.started()).stream()
+                    .filter(line -> line.contains(local + " -> " + remote)).count();
+            final long timedOut = newServerLogLines(local, SET_UP_TIMED_OUT, earlier.timedOut()).stream()
+                    .filter(line -> line.contains("XMPP domain '" + remote + "' (from '" + local + "')")).count();
+            final long completed = newServerLogLines(local, SET_UP_COMPLETED, earlier.completed()).stream()
+                    .filter(line -> line.contains("to remote domain: '" + remote + "'")).count();
+            if (started > 0 && timedOut > 0 && completed == 0) {
+                return Optional.of(local + " to " + remote + ": " + started + " attempt(s) started, " + timedOut + " timed out, none completed");
+            }
+        }
+        return Optional.empty();
     }
 
     private void assertDelivered(final String what, final Sent sent, final Map<String, List<Instant>> seen, final int lossAllowed) {
@@ -1117,6 +1273,32 @@ public class FmucOutageScenarioIT extends BaseFmucNetworkIT {
         @Override
         void changeStatus(final int occupant, final Sent sent) throws Exception {
             sendStatus(room, nicknames.get(occupant % nicknames.size()), sent);
+        }
+
+        /**
+         * The join requests addressed to this room that the node received since a time, in order of arrival.
+         */
+        List<Presence> joinRequestsSince(final Instant since) {
+            return wire.arrivals().stream()
+                    .filter(arrival -> !arrival.at().isBefore(since) && FakeFmucNode.isJoinRequest(arrival.stanza())
+                            && arrival.stanza().getTo() != null && arrival.stanza().getTo().asBareJid().toString().equals(room.address()))
+                    .map(arrival -> (Presence) arrival.stanza())
+                    .toList();
+        }
+
+        /**
+         * The keys of the status texts carried by the join requests that the node received since a time.
+         */
+        Set<String> statusesInJoinRequestsSince(final Instant since) {
+            final Set<String> keys = new HashSet<>();
+            for (final Presence request : joinRequestsSince(since)) {
+                final String status = request.getStatus();
+                if (status != null) {
+                    final int space = status.indexOf(' ');
+                    keys.add(space < 0 ? status : status.substring(0, space));
+                }
+            }
+            return keys;
         }
 
         @Override

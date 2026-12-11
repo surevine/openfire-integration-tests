@@ -251,7 +251,8 @@ bandwidth, loss, reordering and a link that goes down and up in turn with netem 
 container (`nicolaka/netshoot:v0.14`, with `NET_ADMIN`) that shares the relay's network namespace, and acts only on what
 leaves the relay towards a server on the server-to-server ports, so clients' connections are not affected. Bandwidth is
 set with netem because Toxiproxy's bandwidth toxic counts whole kilobytes per second and cannot express 2.4 kbit/s.
-There are presets for a satellite link, a 64 kbit/s link, a 2.4 kbit/s radio link and a flapping link.
+There are presets for a link with a long delay (300 ms each way at 1 Mbit/s), a 64 kbit/s link, a 2.4 kbit/s link and a
+flapping link.
 
 `LinkCapture` runs `tcpdump` in the same sidecar, writes a file per capture to `captures/` in the run's log directory,
 and reads it: the bytes and packets of each TCP flow, reassembled (retransmitted bytes counted once, and separately), and,
@@ -287,10 +288,16 @@ carried (the metric `link_bytes`, recorded with every window in either setting),
 `FmucOutageScenarioIT` runs scenarios through outages of the link, with the same default timings: a flapping link, an
 outage of two minutes as a silent loss (the relay holds everything, `holdRelayed`) and as a clean close (`cutRelay`),
 each with both far sides; and, with the second server only, a long silent outage standing in for hours (ten minutes,
-or the ISO-8601 duration `-Dopenfire.it.fmuc.network.long-outage`, under an hour), a clean close over a satellite and a
-radio link with `xmpp.server.session.initialise-timeout` at its default of 10 seconds and at 60, and one, five and ten
+or the ISO-8601 duration `-Dopenfire.it.fmuc.network.long-outage`, under an hour), a clean close over a long-delay link and a
+2.4 kbit/s link with `xmpp.server.session.initialise-timeout` at its default of 10 seconds and at 60, and one, five and ten
 room pairs, small and busy, federated over one 64 kbit/s link through a clean close. It records detection, recovery and
-repair times, what was lost or shown twice, the bytes of the catch-up, false failures and what occupants saw. The
+repair times, what was lost or shown twice, the bytes of the catch-up, false failures and what occupants saw. Two
+known limitations are reported as such. XEP-0289 defines no rejoin, so the published-XEP reference node does not answer
+Openfire's join request after an outage that Openfire noticed: with it as the far side, the outage of minutes asserts
+that Openfire detects the loss, asks again once the link is back and logs nothing false, and records the loss of what
+was said during the outage. A dialback set-up over the 2.4 kbit/s link takes longer than Openfire's default session
+set-up timeout (OF-3515): where the logs show that a direction between the servers had set-up attempts time out and
+none complete, the clean close over that link is aborted with a message naming OF-3515 instead of failing. The
 several-rooms scenario creates its rooms as a user (persistent, configured on their Federation pages in the admin
 console) and destroys them afterwards. The probes that find out whether a federation has recovered are status changes, which a room keeps no history of, so that they take no place of the messages that a repair brings across. The busy rooms (here and in `FmucLinkQualityScenarioIT`) have 50 occupants, which needs the rooms' limit of occupants (30) raised, as their owner does with the room's configuration form (`muc#roomconfig_maxusers`). The class takes about an hour.
 
