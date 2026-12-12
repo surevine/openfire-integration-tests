@@ -650,9 +650,9 @@ public class FmucOccupantsIT extends BaseFmucIT {
     // --- What a room does not do to, or for, the occupants of the other room --------------------------------------
 
     /**
-     * An owner of muc2 kicks an occupant of muc4: the request is accepted, muc2 sends the kick to muc4, and muc4, whose
-     * settings carry out kicks from federated rooms by default, removes its user. The occupant is shown leaving muc2,
-     * as kicked, once muc4 reports it gone.
+     * An owner of muc2 kicks an occupant of muc4: muc2 sends the kick to muc4, and muc4, whose settings carry out kicks
+     * from federated rooms by default, removes its user. The occupant is shown leaving muc2, as kicked, once muc4
+     * reports it gone, and the request is then answered with success.
      */
     @Test
     @Tag("fmuc-R88")
@@ -696,7 +696,8 @@ public class FmucOccupantsIT extends BaseFmucIT {
     /**
      * An owner of muc2 kicks an occupant of muc4, whose server is set not to carry out kicks announced by rooms of the
      * first server: muc4 keeps its user and refuses the kick, muc2 keeps listing the occupant, so that the two rooms
-     * still agree, and the owner is told, in a message from muc2, that the kick was not carried out.
+     * still agree, the owner's request is answered with not-allowed, and the owner is told, in a message from muc2,
+     * that the kick was not carried out.
      */
     @Test
     @Tag("fmuc-R88")
@@ -729,7 +730,8 @@ public class FmucOccupantsIT extends BaseFmucIT {
             // Assert
             final StanzaError answered = error;
             Assertions.assertAll(
-                    () -> Assertions.assertNull(answered, "A moderator's request to kick an occupant of the other room is accepted: " + answered),
+                    () -> Assertions.assertEquals(StanzaError.Condition.not_allowed, answered == null ? null : answered.getCondition(),
+                            "A moderator's request to kick an occupant of the other room that the other room refuses is answered with not-allowed (XEP-0045 section 8.2): " + answered),
                     () -> Assertions.assertTrue(told, "The owner of muc2 is told, in a message from the room, that muc4 did not carry out the kick: " + admin.received),
                     () -> Assertions.assertTrue(remote.room.isJoined(), "muc4 keeps its user, as its server does not carry out kicks from the first server."),
                     () -> Assertions.assertTrue(admin.seesOccupant(remote.nickname), "muc2 still lists the occupant of muc4, so that the two rooms agree."),

@@ -450,6 +450,29 @@ public class FmucJoiningNodeWireIT extends BaseFmucWireIT {
     }
 
     @Test
+    @Tag("fmuc-R25")
+    void collisionLongAfterTheLocalUserWasAnnouncedDoesNotRemoveThem() throws Exception {
+        // Arrange: the second user was announced to the node more than the join timeout ago, and the link has worked
+        // since (the node answers probes).
+        final Occupant ada = federateWithJoinedRoom();
+        final Occupant bea = joinRoom(USER_2);
+        Assertions.assertTrue(awaitFrom(ROOM, stanza -> isAvailablePresenceOf(stanza, bea.nickname), WIRE_TIMEOUT).isPresent(), "The node was not sent the second user's join, so the test could not show anything: " + received());
+        Thread.sleep(JOIN_TIMEOUT.plusSeconds(2).toMillis());
+
+        // Act: the node returns a collision that answers no open announcement.
+        node.sendRaw("<presence type='error' from='" + nodeRoomAddress + "/" + bea.nickname + "' to='" + ROOM + "'>"
+                + "<fmuc xmlns='" + FakeFmucNode.FMUC_NAMESPACE + "' from='" + bea.connection.getUser() + "'/>"
+                + "<error type='cancel'><conflict xmlns='urn:ietf:params:xml:ns:xmpp-stanzas'/></error></presence>");
+        final boolean removed = ada.awaitOccupant(bea.nickname, false, QUIET);
+
+        // Assert
+        Assertions.assertAll(
+                () -> Assertions.assertFalse(removed, "A collision for a local user whose announcement the node had the join timeout to refuse does not remove them."),
+                () -> Assertions.assertTrue(bea.room.isJoined(), "The user stays in the room."),
+                () -> Assertions.assertTrue(ada.seesOccupant(BEN), "The federation stands: the other user still sees the joined room's occupant."));
+    }
+
+    @Test
     @Tag("fmuc-R80")
     void collisionForTheOnlyOccupantEndsTheFederationWithAnEndNotice() throws Exception {
         final Occupant ada = federateWithJoinedRoom();
