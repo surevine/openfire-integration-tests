@@ -215,14 +215,8 @@ public class FmucLinkQualityScenarioIT extends BaseFmucNetworkIT {
         // of one with the reference node's domain, whose node has just closed, is refused and tried again until the
         // server stops keeping the session (two minutes). Those attempts crossed the next scenario's link: at 2.4 kbit/s
         // they took more than a quarter of it while a window of the join answer had to cross within the probe timeout.
-        // Closing the sessions in the console ends them without resumption.
-        attempt(problems, () -> {
-            CONSOLE_1.closeServerSessions();
-            CONSOLE_2.closeServerSessions();
-        });
-        if (isRelay()) {
-            attempt(problems, FederatedTestEnvironment::breakRelayedConnections);
-        }
+        // The shared teardown closes the sessions in the console, which ends them without resumption.
+        restoreServerToServer(problems);
         throwIfAny(problems);
     }
 

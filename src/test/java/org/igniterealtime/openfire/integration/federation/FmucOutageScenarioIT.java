@@ -351,13 +351,7 @@ public class FmucOutageScenarioIT extends BaseFmucNetworkIT {
         }
         // Closed in the console, so that Stream Management does not try to resume them on the next test's link (as
         // FmucLinkQualityScenarioIT#endTheFederations describes).
-        attempt(problems, () -> {
-            CONSOLE_1.closeServerSessions();
-            CONSOLE_2.closeServerSessions();
-        });
-        if (isRelay()) {
-            attempt(problems, FederatedTestEnvironment::breakRelayedConnections);
-        }
+        restoreServerToServer(problems);
         throwIfAny(problems);
     }
 

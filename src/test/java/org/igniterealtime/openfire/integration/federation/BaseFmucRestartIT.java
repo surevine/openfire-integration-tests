@@ -459,7 +459,9 @@ public abstract class BaseFmucRestartIT extends BaseFmucIT {
 
     /**
      * Restores the environment after the last test of the class, whether the scenario succeeded or not: the link is
-     * released, both servers are running, the users leave, and federation of both rooms is switched off and on again.
+     * released, both servers are running, the users leave, and federation of both rooms is switched off and on again; last,
+     * the server-to-server sessions start again over a clean link, and both servers reach each other
+     * ({@link #restoreServerToServer}).
      */
     @AfterAll
     void restoreAfterScenario() throws Exception {
@@ -478,6 +480,7 @@ public abstract class BaseFmucRestartIT extends BaseFmucIT {
         }
         attempt(problems, this::leaveAll);
         attempt(problems, BaseFmucIT::resetFederation);
+        restoreServerToServer(problems);
         throwIfAny(problems);
     }
 }

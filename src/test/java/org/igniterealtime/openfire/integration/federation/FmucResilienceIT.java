@@ -599,7 +599,8 @@ public class FmucResilienceIT extends BaseFmucIT {
     /**
      * Undoes what the test changed, whether it passed or not, so that the tests that follow find the environment as
      * this test found it. The users leave first. Federation of both rooms is then switched off and on again, which
-     * clears what each server remembers of it (such as occupants that never left).
+     * clears what each server remembers of it (such as occupants that never left). Last, the server-to-server
+     * sessions start again over a clean link, and both servers reach each other ({@link #restoreServerToServer}).
      */
     @AfterEach
     void restore() throws Exception {
@@ -635,6 +636,7 @@ public class FmucResilienceIT extends BaseFmucIT {
             });
         }
         attempt(problems, BaseFmucIT::resetFederation);
+        restoreServerToServer(problems);
         throwIfAny(problems);
     }
 

@@ -155,7 +155,8 @@ public class FmucResumptionHoldIT extends BaseFmucIT {
     /**
      * Restores the environment after each test, whether it passed or not: the link is restored, a crashed server is
      * started again, the users leave, the hold is set back to its default (no hold) on both servers, and federation of
-     * both rooms is switched off and on again.
+     * both rooms is switched off and on again; last, the server-to-server sessions start again over a clean link, and both servers reach
+     * each other ({@link #restoreServerToServer}).
      */
     @AfterEach
     void restore() throws Exception {
@@ -183,6 +184,7 @@ public class FmucResumptionHoldIT extends BaseFmucIT {
             holdSet = false;
         }
         attempt(problems, BaseFmucIT::resetFederation);
+        restoreServerToServer(problems);
         throwIfAny(problems);
     }
 }

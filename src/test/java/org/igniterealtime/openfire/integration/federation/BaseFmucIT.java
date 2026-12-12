@@ -1,6 +1,7 @@
 package org.igniterealtime.openfire.integration.federation;
 
 import org.jivesoftware.smack.AbstractXMPPConnection;
+import org.jivesoftware.smack.SmackException;
 import org.jivesoftware.smack.filter.AndFilter;
 import org.jivesoftware.smack.filter.FromMatchesFilter;
 import org.jivesoftware.smack.filter.StanzaTypeFilter;
@@ -12,6 +13,7 @@ import org.jivesoftware.smack.tcp.XMPPTCPConnectionConfiguration;
 import org.jivesoftware.smackx.muc.MucEnterConfiguration;
 import org.jivesoftware.smackx.muc.MultiUserChat;
 import org.jivesoftware.smackx.muc.MultiUserChatManager;
+import org.jivesoftware.smackx.ping.PingManager;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Assumptions;
@@ -93,6 +95,11 @@ public abstract class BaseFmucIT extends BaseFederationIT {
     // connect to the node's domain, begun before the node connected, to be given up (the server's connection timeout is
     // 10 seconds) and a new one to succeed.
     private static final Duration FAKE_NODE_REACHABLE_TIMEOUT = Duration.ofSeconds(30);
+
+    // How long the teardown waits for each server to reach the other again (restoreServerToServer), and for one ping to
+    // be answered. A new server-to-server session takes a second or two in this environment.
+    private static final Duration SERVERS_REACH_EACH_OTHER_TIMEOUT = Duration.ofSeconds(60);
+    private static final Duration PING_TIMEOUT = Duration.ofSeconds(10);
 
     // How often an await checks its condition. Fine enough not to add noticeably to the time a stanza takes, coarse
     // enough not to load the test machine.
@@ -597,6 +604,89 @@ public abstract class BaseFmucIT extends BaseFederationIT {
         } catch (Exception e) {
             logger.error("A step of restoring the environment failed.", e);
             problems.add(e);
+        }
+    }
+
+    /**
+     * Leaves the link between the servers as the next test expects to find it, whatever a test did to it, recording
+     * rather than throwing what goes wrong (see {@link #attempt}). Every class that changes the relay or the servers
+     * calls it last in its teardown, once a held relay has been released ({@link FederatedTestEnvironment#releaseRelayed})
+     * and a stopped server started again:
+     *
+     * 1. the relay relays again, with no toxics and no link conditions;
+     * 2. every server-to-server session of each server is closed in its admin console, which ends it without resumption
+     *    (with Stream Management, a session whose connection merely breaks is detached and resumed, and its attempts to
+     *    resume would cross the next test's link);
+     * 3. every connection through the relay is broken, so that none that a test slowed or held carries anything more;
+     * 4. it waits until the relay reports every proxy enabled and clean, and each server reaches the other: a ping from a
+     *    user of each server to the other server's domain is answered, over new sessions.
+     *
+     * It does not wait for the servers to list no sessions: a server can open a new session at once after the close, to
+     * send again what it still held, and that session is as good as any for the next test.
+     */
+    protected static void restoreServerToServer(final List<Exception> problems) {
+        if (isRelay()) {
+            attempt(problems, FederatedTestEnvironment::restoreRelay);
+            attempt(problems, FederatedTestEnvironment::clearLinkConditions);
+        }
+        attempt(problems, () -> {
+            CONSOLE_1.closeServerSessions();
+            CONSOLE_2.closeServerSessions();
+        });
+        if (isRelay()) {
+            attempt(problems, FederatedTestEnvironment::breakRelayedConnections);
+        }
+        attempt(problems, BaseFmucIT::awaitServersReachEachOther);
+    }
+
+    /**
+     * Waits until the relay reports every server-to-server proxy enabled and without toxics (where the servers reach
+     * each other through it), and a ping from a user of each server to the other server's domain is answered.
+     *
+     * @throws IllegalStateException if that does not happen within {@link #SERVERS_REACH_EACH_OTHER_TIMEOUT}
+     */
+    protected static void awaitServersReachEachOther() throws Exception {
+        final Instant deadline = Instant.now().plus(SERVERS_REACH_EACH_OTHER_TIMEOUT);
+        if (isRelay() && !await(() -> relayProblems() == null, SERVERS_REACH_EACH_OTHER_TIMEOUT)) {
+            throw new IllegalStateException("The relay was not left with every server-to-server proxy enabled and clean: " + relayProblems());
+        }
+        awaitReaches(XMPP1_PORT, XMPP1_DOMAIN, XMPP2_DOMAIN, deadline);
+        awaitReaches(XMPP2_PORT, XMPP2_DOMAIN, XMPP1_DOMAIN, deadline);
+    }
+
+    /**
+     * Pings the other server's domain as the administrator of a server, until a ping is answered or the deadline passes.
+     */
+    private static void awaitReaches(final int port, final String domain, final String other, final Instant deadline) throws Exception {
+        final XMPPTCPConnection connection = new XMPPTCPConnection(XMPPTCPConnectionConfiguration.builder()
+                .setHost("localhost").setPort(port).setXmppDomain(domain).setUsernameAndPassword(ADMIN, ADMIN_PASSWORD)
+                .setSecurityMode(XMPPTCPConnectionConfiguration.SecurityMode.disabled).setConnectTimeout(5000).build());
+        try {
+            connection.connect();
+            connection.login();
+            final PingManager pings = PingManager.getInstanceFor(connection);
+            boolean answered = false;
+            int attempts = 0;
+            while (!answered && Instant.now().isBefore(deadline)) {
+                attempts++;
+                try {
+                    answered = pings.ping(JidCreate.domainBareFrom(other), PING_TIMEOUT.toMillis());
+                } catch (SmackException.NoResponseException e) {
+                    answered = false;
+                }
+                if (!answered) {
+                    Thread.sleep(PROBE_INTERVAL.toMillis());
+                }
+            }
+            if (!answered) {
+                throw new IllegalStateException(domain + " did not reach " + other + " within " + SERVERS_REACH_EACH_OTHER_TIMEOUT.toSeconds()
+                        + " s after the teardown (" + attempts + " pings unanswered or refused).");
+            }
+            logger.info("{} reaches {} again (ping {} answered).", domain, other, attempts);
+        } finally {
+            if (connection.isConnected()) {
+                connection.disconnect();
+            }
         }
     }
 

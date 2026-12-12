@@ -76,6 +76,11 @@ public class FmucLinkMeasurementIT extends BaseFmucIT {
                 node.close();
             }
         }
+        if (isFmuc()) {
+            final List<Exception> problems = new ArrayList<>();
+            restoreServerToServer(problems);
+            throwIfAny(problems);
+        }
     }
 
     @AfterAll

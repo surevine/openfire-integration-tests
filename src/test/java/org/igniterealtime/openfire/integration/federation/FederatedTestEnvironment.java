@@ -878,6 +878,14 @@ public class FederatedTestEnvironment {
     }
 
     /**
+     * Describes each server-to-server proxy of the relay that is disabled or has toxics other than those of the link
+     * conditions, as the relay's API reports it, or returns null when there is none: a teardown waits for null.
+     */
+    static String relayProblems() {
+        return uncleanServerToServerProxies();
+    }
+
+    /**
      * Describes each server-to-server proxy of the relay that is disabled or has toxics, as the relay's API reports it,
      * or returns null when there is none.
      */
