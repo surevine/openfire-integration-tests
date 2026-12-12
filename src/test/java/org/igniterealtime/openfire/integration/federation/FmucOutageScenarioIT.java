@@ -322,8 +322,8 @@ public class FmucOutageScenarioIT extends BaseFmucNetworkIT {
     /**
      * Ends an outage that a test left running and clears the link before anyone leaves, so that leaving does not wait
      * for it; sets the session set-up timeout back; ends what the far side set up, the federations and the rooms that
-     * the test created, so that the next test starts from none. Last, it breaks the connections through the relay, so
-     * that the next test starts on new ones.
+     * the test created, so that the next test starts from none. Last, it closes the server-to-server sessions and
+     * breaks the connections through the relay, so that the next test starts on new ones.
      */
     @AfterEach
     void endTheFederations() throws Exception {
@@ -349,6 +349,12 @@ public class FmucOutageScenarioIT extends BaseFmucNetworkIT {
         if (isFmuc()) {
             attempt(problems, BaseFmucIT::resetFederation);
         }
+        // Closed in the console, so that Stream Management does not try to resume them on the next test's link (as
+        // FmucLinkQualityScenarioIT#endTheFederations describes).
+        attempt(problems, () -> {
+            CONSOLE_1.closeServerSessions();
+            CONSOLE_2.closeServerSessions();
+        });
         if (isRelay()) {
             attempt(problems, FederatedTestEnvironment::breakRelayedConnections);
         }

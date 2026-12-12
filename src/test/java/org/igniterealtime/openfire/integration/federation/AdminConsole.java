@@ -8,6 +8,7 @@ import java.net.CookieManager;
 import java.net.CookiePolicy;
 import java.net.HttpCookie;
 import java.net.URI;
+import java.net.URLDecoder;
 import java.net.URLEncoder;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -15,6 +16,7 @@ import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -58,6 +60,11 @@ public class AdminConsole {
     private static final Pattern PERMITTED_ROOMS_FIELD = Pattern.compile("(?s)<textarea[^>]*name=\"" + PERMITTED_ROOMS_PARAMETER + "\"[^>]*>(.*?)</textarea>");
 
     private static final Pattern PROPERTY_SAVED = Pattern.compile("The property \\S+ was (created|updated)");
+
+    // The Server Sessions page, and the link of each server that it lists: to the server's details, or, for a server that
+    // the last attempt to connect to failed, to the failure.
+    private static final String SERVER_SESSIONS_PAGE = "server-session-summary.jsp";
+    private static final Pattern LISTED_SERVER_LINK = Pattern.compile("server-session-(?:failure-)?details\\.jsp\\?hostname=([^&\"]+)\"");
 
     private final String base;
     private final CookieManager cookies = new CookieManager(null, CookiePolicy.ACCEPT_ALL);
@@ -393,6 +400,50 @@ public class AdminConsole {
             count++;
         }
         return count;
+    }
+
+    /**
+     * Closes every server-to-server session of this server, with each server that the Server Sessions page lists, as an
+     * administrator who clicks the close link beside each server would. The page closes a session without resumption:
+     * it makes the session one that Stream Management will not resume before it closes it, and ends it at once if it
+     * is detached, so that nothing of it is kept to resume, even while its connection is still closing.
+     *
+     * The page may list the servers again straight away: closing a session routes again what the other server had
+     * not yet acknowledged on it, which opens a new session where the server is still served. Such a session is new and
+     * carries no earlier state, so it is left open.
+     *
+     * @return the servers whose sessions were closed
+     * @throws IllegalStateException if the console does not report the sessions with a server as closed
+     */
+    public List<String> closeServerSessions() throws IOException, InterruptedException {
+        // A server that the page lists as failed has no close link, but may still have a session; the page closes it
+        // all the same.
+        final List<String> servers = listedServers(LISTED_SERVER_LINK, get(SERVER_SESSIONS_PAGE));
+        for (final String server : servers) {
+            // The page hands out a new CSRF token with each answer, which the next close must send back.
+            get(SERVER_SESSIONS_PAGE);
+            final HttpResponse<String> response = send(HttpRequest.newBuilder(URI.create(base + SERVER_SESSIONS_PAGE + "?hostname=" + encode(server)
+                    + "&close=true&csrf=" + encode(csrfCookie()))).GET().build());
+            final String location = response.headers().firstValue("Location").orElse("");
+            if (response.statusCode() != 302 || !location.contains("close=success")) {
+                throw new IllegalStateException("The admin console at " + base + " did not close the sessions with " + server + " (HTTP "
+                        + response.statusCode() + ", Location '" + location + "').");
+            }
+        }
+        logger.info("Admin console {}: closed the server-to-server sessions with {}.", base, servers);
+        return servers;
+    }
+
+    private static List<String> listedServers(final Pattern link, final String page) {
+        final Matcher matcher = link.matcher(page);
+        final List<String> servers = new ArrayList<>();
+        while (matcher.find()) {
+            final String server = URLDecoder.decode(matcher.group(1), StandardCharsets.UTF_8);
+            if (!servers.contains(server)) {
+                servers.add(server);
+            }
+        }
+        return servers;
     }
 
     /**

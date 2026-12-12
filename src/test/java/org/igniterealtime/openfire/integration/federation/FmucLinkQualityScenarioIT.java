@@ -190,10 +190,10 @@ public class FmucLinkQualityScenarioIT extends BaseFmucNetworkIT {
 
     /**
      * Clears the link before anyone leaves, so that leaving does not wait for a poor link, then ends what the far
-     * side set up and the federations, so that the next test starts from none. Last, it breaks the connections through
-     * the relay, so that the next test starts on new ones: after a narrow, lossy link, TCP on an old connection can
-     * still be backing off its retransmissions, and hold back what is sent on it, for a minute or more after the link
-     * is healthy again.
+     * side set up and the federations, so that the next test starts from none. Last, it closes the server-to-server
+     * sessions and breaks the connections through the relay, so that the next test starts on new ones: after a narrow,
+     * lossy link, TCP on an old connection can still be backing off its retransmissions, and hold back what is sent on
+     * it, for a minute or more after the link is healthy again.
      */
     @AfterEach
     void endTheFederations() throws Exception {
@@ -210,6 +210,16 @@ public class FmucLinkQualityScenarioIT extends BaseFmucNetworkIT {
         if (isFmuc()) {
             attempt(problems, BaseFmucIT::resetFederation);
         }
+        // Each scenario starts on sessions of its own. Breaking the relayed connections alone is not enough with Stream
+        // Management: a session whose connection breaks is detached and resumed on a new connection, and the resumption
+        // of one with the reference node's domain, whose node has just closed, is refused and tried again until the
+        // server stops keeping the session (two minutes). Those attempts crossed the next scenario's link: at 2.4 kbit/s
+        // they took more than a quarter of it while a window of the join answer had to cross within the probe timeout.
+        // Closing the sessions in the console ends them without resumption.
+        attempt(problems, () -> {
+            CONSOLE_1.closeServerSessions();
+            CONSOLE_2.closeServerSessions();
+        });
         if (isRelay()) {
             attempt(problems, FederatedTestEnvironment::breakRelayedConnections);
         }
