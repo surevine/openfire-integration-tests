@@ -323,6 +323,8 @@ public class FmucLinkQualityScenarioIT extends BaseFmucNetworkIT {
                 + "a join."));
         slowJoin.add(() -> assertDeliveredOnce("message of the far room's history", far.history, nearWatch.get().bodies));
         slowJoin.add(() -> assertDeliveredOnce("message said in the far room during the join", saidDuringJoin, nearWatch.get().bodies));
+        slowJoin.add(() -> nearWatch.get().assertOrderPerSender("messages of the far room, from its history through those said during "
+                + "the join to those said after it (" + conditionsLabel() + ")", far.history, saidDuringJoin, traffic.toNear()));
         recordAndAssert(peer, interruptionsBefore, join, false, traffic, slowJoin);
     }
 
@@ -813,6 +815,8 @@ public class FmucLinkQualityScenarioIT extends BaseFmucNetworkIT {
         expectations.add(() -> assertDeliveredOnce("message to the near side", traffic.toNear(), traffic.nearWatch().bodies));
         expectations.add(() -> assertDeliveredOnce("status change to the far side", traffic.statusesToFar(), traffic.farWatch().statuses));
         expectations.add(() -> assertDeliveredOnce("status change to the near side", traffic.statusesToNear(), traffic.nearWatch().statuses));
+        expectations.add(() -> traffic.farWatch().assertOrderPerSender("messages to the far side (" + conditionsLabel() + ")", traffic.toFar()));
+        expectations.add(() -> traffic.nearWatch().assertOrderPerSender("messages to the near side (" + conditionsLabel() + ")", traffic.toNear()));
         expectations.add(() -> Assertions.assertEquals(0, falseFailures,
                 "No server may log an interruption of federation while the link stays up (" + conditionsLabel() + ")."));
         expectations.add(() -> {

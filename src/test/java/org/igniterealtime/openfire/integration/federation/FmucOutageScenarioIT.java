@@ -161,6 +161,13 @@ public class FmucOutageScenarioIT extends BaseFmucNetworkIT {
     private static final int LIVE_MESSAGES = 5;
     private static final Duration LIVE_INTERVAL = Duration.ofSeconds(3);
 
+    // The order scenario: an outage longer than a room takes to find a silent loss (a probe 5 seconds after sending, a
+    // probe timeout of 30 seconds), and, with Stream Management, a resumption hold that outlasts it by the margin.
+    private static final Duration ORDER_OUTAGE = Duration.ofSeconds(45);
+    private static final Duration ORDER_HOLD_MARGIN = Duration.ofSeconds(15);
+    private static final String RESUMPTION_HOLD_PROPERTY = "xmpp.muc.room.fmuc.link.resumption-hold";
+    private static final String NO_RESUMPTION_HOLD = "0";
+
     // How long a scenario watches, from the restoration, for the federation to recover and what was said to arrive.
     private static final Duration RECOVERY_WAIT = Duration.ofMinutes(3);
 
@@ -281,6 +288,7 @@ public class FmucOutageScenarioIT extends BaseFmucNetworkIT {
     private final List<CreatedRoom> createdRooms = new ArrayList<>();
     private boolean held;
     private boolean initialiseTimeoutChanged;
+    private boolean holdSet;
 
     private record CreatedRoom(String domain, String address, String owner) {
     }
@@ -339,6 +347,10 @@ public class FmucOutageScenarioIT extends BaseFmucNetworkIT {
         if (initialiseTimeoutChanged) {
             attempt(problems, () -> setOnBothServers(Map.of(INITIALISE_TIMEOUT_PROPERTY, DEFAULT_INITIALISE_TIMEOUT)));
             initialiseTimeoutChanged = false;
+        }
+        if (holdSet) {
+            attempt(problems, () -> setOnBothServers(Map.of(RESUMPTION_HOLD_PROPERTY, NO_RESUMPTION_HOLD)));
+            holdSet = false;
         }
         attempt(problems, this::leaveAll);
         for (final FarSide far : farSides) {
@@ -418,6 +430,8 @@ public class FmucOutageScenarioIT extends BaseFmucNetworkIT {
                 () -> assertDelivered("message to the near side", toNear, nearWatch.bodies, 0),
                 () -> assertDelivered("status change to the far side", statusesToFar, farWatch.statuses, 0),
                 () -> assertDelivered("status change to the near side", statusesToNear, nearWatch.statuses, 0),
+                () -> farWatch.assertOrderPerSender("messages to the far side over a flapping link", toFar),
+                () -> nearWatch.assertOrderPerSender("messages to the near side over a flapping link", toNear),
                 () -> Assertions.assertEquals(0, falseFailures, "No server may log an interruption of federation over a link whose "
                         + "down periods are shorter than the probe timeout (" + conditionsLabel() + ")."),
                 () -> {
@@ -631,13 +645,20 @@ public class FmucOutageScenarioIT extends BaseFmucNetworkIT {
         logger.info("{} room pairs ({}) through a clean close of {} over {}: repaired after {}, {} bytes of repair.", pairs, size, ROOMS_OUTAGE,
                 conditionsLabel(), repair, repairBytes);
 
-        Assertions.assertAll(
-                () -> Assertions.assertTrue(repair.isPresent(), "Every federation over the link must be repaired, and every message said "
-                        + "during the outage reach the other side, within " + RECOVERY_WAIT.toSeconds() + " s of the link's restoration (Q5)."),
-                () -> assertDelivery("message sent during the outage to the far side", toFar, 0),
-                () -> assertDelivery("message sent during the outage to the near side", toNear, 0),
-                () -> Assertions.assertEquals(0, falseFailures, "No server may log an interruption of federation once the federations "
-                        + "have been repaired."));
+        final List<Executable> expectations = new ArrayList<>();
+        expectations.add(() -> Assertions.assertTrue(repair.isPresent(), "Every federation over the link must be repaired, and every message said "
+                + "during the outage reach the other side, within " + RECOVERY_WAIT.toSeconds() + " s of the link's restoration (Q5)."));
+        expectations.add(() -> assertDelivery("message sent during the outage to the far side", toFar, 0));
+        expectations.add(() -> assertDelivery("message sent during the outage to the near side", toNear, 0));
+        for (int i = 0; i < roomPairs.size(); i++) {
+            final RoomPair pair = roomPairs.get(i);
+            final String which = " of room pair " + i + ", said during the outage and then live during the repair";
+            expectations.add(() -> pair.farWatch.assertOrderPerSender("messages to the far side" + which, pair.toFar, pair.liveToFar));
+            expectations.add(() -> pair.nearWatch.assertOrderPerSender("messages to the near side" + which, pair.toNear, pair.liveToNear));
+        }
+        expectations.add(() -> Assertions.assertEquals(0, falseFailures, "No server may log an interruption of federation once the federations "
+                + "have been repaired."));
+        Assertions.assertAll(expectations);
     }
 
     static Stream<Arguments> roomPairsAndSizes() {
@@ -650,12 +671,125 @@ public class FmucOutageScenarioIT extends BaseFmucNetworkIT {
         return arguments.stream();
     }
 
+    /**
+     * One sender on each side, across an outage over the 64 kbit/s link and the repair that follows it: each says a
+     * message before the outage, one during it, one straight after the link returns (before the federation has been
+     * re-established), and one once the near room's Federation page shows the federation as Federated again. The other
+     * side's client must be shown each of them once, in the order in which they were said.
+     *
+     * Without Stream Management the outage interrupts the federation, so the near room joins again: what was said
+     * during the outage and straight after it crosses as the repair (the joined room's answer, and what the joining
+     * room sends back after it), and the last message crosses live. With Stream Management, the servers are given a
+     * resumption hold longer than the outage, so that the session that waits for resumption keeps the federation
+     * standing and delivers what it held in order. Run with a clean close and with a silent loss; the outage is longer
+     * than it takes the rooms to find a silent loss (a probe 5 seconds after sending, and a probe timeout of 30).
+     */
+    @ParameterizedTest(name = "{0}")
+    @EnumSource(Outage.class)
+    @Tag("fmuc-R63")
+    @Tag("fmuc-R76")
+    @Tag("fmuc-R82")
+    @DisplayName("One sender's messages are shown in the order sent across an outage and its repair")
+    void oneSendersMessagesKeepTheirOrderAcrossAnOutage(final Outage outage) throws Exception {
+        // Arrange: the rooms federate over the healthy link; with Stream Management the hold outlasts the outage.
+        if (isStreamManagement()) {
+            holdSet = true;
+            setOnBothServers(Map.of(RESUMPTION_HOLD_PROPERTY, Long.toString(ORDER_OUTAGE.plus(ORDER_HOLD_MARGIN).toSeconds())));
+        }
+        final FarSide far = farSide(Peer.OPENFIRE);
+        final Occupant near = federate(far);
+        final Watch nearWatch = watch(near);
+        final Watch farWatch = far.watcher();
+        setConditions(LinkConditions.NARROWBAND_64K);
+        final Sent toFar = new Sent();
+        final Sent toNear = new Sent();
+        final Map<String, String> caseOf = new LinkedHashMap<>();
+
+        // Act: a message each way before the outage, seen on the other side before the link goes.
+        caseOf.put(sendMessage(near, toFar, BODY_SIZE), "before the outage");
+        far.say(0, toNear);
+        caseOf.put(toNear.keys().get(toNear.keys().size() - 1), "before the outage");
+        Assertions.assertTrue(awaitSeen(farWatch, toFar, false, JOIN_TIMEOUT) && awaitSeen(nearWatch, toNear, false, JOIN_TIMEOUT),
+                "A message did not cross each way before the outage, so the scenario could not show anything.");
+
+        // During the outage.
+        final Instant start = Instant.now();
+        if (outage == Outage.SILENT) {
+            held = true;
+            holdRelayed();
+        } else {
+            cutRelay();
+        }
+        Thread.sleep(ORDER_OUTAGE.dividedBy(3).toMillis());
+        sayEachWay(near, far, toFar, toNear, caseOf, "during the outage");
+        sleepUntil(start.plus(ORDER_OUTAGE));
+
+        // Straight after the link returns, before the federation has been re-established.
+        if (outage == Outage.SILENT) {
+            releaseRelayed();
+            held = false;
+        } else {
+            restoreLink();
+        }
+        sayEachWay(near, far, toFar, toNear, caseOf, "after the link returned");
+        final String stateAfterTheLinkReturned = federationState(far.nearRoom(), far.address());
+
+        // Once the near room shows the federation as Federated again.
+        final Optional<Duration> federatedAgain = awaitFederated(far.nearRoom(), far.address(), Instant.now(), RECOVERY_WAIT);
+        sayEachWay(near, far, toFar, toNear, caseOf, "after the federation was re-established");
+        final Instant deadline = Instant.now().plus(RECOVERY_WAIT);
+        awaitSeen(farWatch, toFar, false, remaining(deadline));
+        awaitSeen(nearWatch, toNear, false, remaining(deadline));
+        // Long enough for a message shown twice to be seen a second time.
+        Thread.sleep(ABSENCE_WINDOW.toMillis());
+        logger.info("{} of {} over {}, Stream Management {}: the near room's federation was '{}' straight after the link returned, and showed "
+                        + "Federated again {} later; what each side was shown, in the order said: to the far side {}, to the near side {}.",
+                outage.label, describe(ORDER_OUTAGE), conditionsLabel(), isStreamManagement() ? "on" : "off", stateAfterTheLinkReturned,
+                federatedAgain.map(Duration::toString).orElse("never"), shown(toFar, farWatch, caseOf), shown(toNear, nearWatch, caseOf));
+
+        // Assert
+        final String what = outage.label + " of " + describe(ORDER_OUTAGE) + ", Stream Management " + (isStreamManagement() ? "on" : "off");
+        Assertions.assertAll(
+                () -> Assertions.assertTrue(federatedAgain.isPresent(), "The near room must show the federation as Federated again within "
+                        + RECOVERY_WAIT.toSeconds() + " s of the link's restoration after " + what + "."),
+                () -> assertDelivered("message to the far side, " + what, toFar, farWatch.bodies, 0),
+                () -> assertDelivered("message to the near side, " + what, toNear, nearWatch.bodies, 0),
+                () -> farWatch.assertOrderPerSender("messages to the far side, said before, during and after " + what + " (" + caseOf.values() + ")", toFar),
+                () -> nearWatch.assertOrderPerSender("messages to the near side, said before, during and after " + what + " (" + caseOf.values() + ")", toNear));
+    }
+
+    /**
+     * The near user and the far side's first occupant each say a message, noted with the case it belongs to.
+     */
+    private void sayEachWay(final Occupant near, final FarSide far, final Sent toFar, final Sent toNear, final Map<String, String> caseOf,
+                            final String when) throws Exception {
+        caseOf.put(sendMessage(near, toFar, BODY_SIZE), when);
+        far.say(0, toNear);
+        caseOf.put(toNear.keys().get(toNear.keys().size() - 1), when);
+    }
+
+    /**
+     * Each message of a sender, in the order said, with its case and the time it was first seen (or "not seen") and how
+     * often, for the log.
+     */
+    private static String shown(final Sent sent, final Watch watch, final Map<String, String> caseOf) {
+        final List<String> lines = new ArrayList<>();
+        final Map<String, List<Instant>> seen = copy(watch.bodies);
+        for (final String key : sent.keys()) {
+            final List<Instant> times = seen.getOrDefault(key, List.of());
+            lines.add(key + " (" + caseOf.get(key) + ", sent " + sent.at.get(key) + "): "
+                    + (times.isEmpty() ? "not seen" : "first seen " + times.stream().min(Instant::compareTo).orElseThrow() + ", " + times.size() + " time(s)"));
+        }
+        return lines.toString();
+    }
+
     // ---- One outage of one federation ----
 
     /**
      * What an outage of one federation showed.
      *
      * @param restoredAt             when the link was restored
+     * @param check                  the message from the near side that crossed before the outage
      * @param toFar                  the messages said on the near side during the outage
      * @param toNear                 the messages said on the far side during the outage
      * @param probes                 the status changes that the near side made after the restoration to find out whether
@@ -673,7 +807,7 @@ public class FmucOutageScenarioIT extends BaseFmucNetworkIT {
      * @param joinRequestsAfter      with the reference node as the far side, the join requests that it received after the
      *                               restoration; otherwise empty
      */
-    private record OutageRun(Instant restoredAt, Sent toFar, Sent toNear, Sent probes, Optional<Duration> recovery, Optional<Duration> repair,
+    private record OutageRun(Instant restoredAt, Sent check, Sent toFar, Sent toNear, Sent probes, Optional<Duration> recovery, Optional<Duration> repair,
                              Map<String, Optional<Duration>> detection, Outcome outcome, int interruptionsBefore, int interruptionsJustified,
                              Watch nearWatch, Watch farWatch, Optional<Integer> joinRequestsAfter) {
     }
@@ -754,7 +888,7 @@ public class FmucOutageScenarioIT extends BaseFmucNetworkIT {
         logger.info("{} of {} between {} and {}: detected after {}, recovered {} after the restoration, repaired after {}; join requests "
                 + "received by the reference node after the restoration: {}.", outage.label, describe(length), far.nearRoom(), far.address(),
                 detection, recovery, repairTime(restoredAt, said, seen), joinRequestsAfter.map(String::valueOf).orElse("not applicable"));
-        return new OutageRun(restoredAt, toFar, toNear, probes, recovery, repairTime(restoredAt, said, seen), detection, outcome,
+        return new OutageRun(restoredAt, check, toFar, toNear, probes, recovery, repairTime(restoredAt, said, seen), detection, outcome,
                 interruptionsBefore, interruptionsJustified, nearWatch, farWatch, joinRequestsAfter);
     }
 
@@ -842,6 +976,9 @@ public class FmucOutageScenarioIT extends BaseFmucNetworkIT {
             expectations.add(() -> assertDelivered("message sent during the outage to the far side", run.toFar(), run.farWatch().bodies, nearAllowance));
             expectations.add(() -> assertDelivered("message sent during the outage to the near side", run.toNear(), run.nearWatch().bodies, farAllowance));
         }
+        expectations.add(() -> run.farWatch().assertOrderPerSender("messages to the far side, from before the outage to after it (" + what + ")",
+                run.check(), run.toFar()));
+        expectations.add(() -> run.nearWatch().assertOrderPerSender("messages to the near side during and after the outage (" + what + ")", run.toNear()));
         expectations.add(() -> Assertions.assertTrue(run.detection().get(XMPP1_DOMAIN).isPresent(), "The joining server must find out that "
                 + "the link was lost (Q4) after " + what + ": " + XMPP1_DOMAIN + " logged no failure of the link."));
         expectations.add(() -> Assertions.assertEquals(0, falseFailures, "No server may log an interruption of federation once the federation "
@@ -1169,15 +1306,23 @@ public class FmucOutageScenarioIT extends BaseFmucNetworkIT {
     private static Optional<Duration> awaitFederated(final String nearRoom, final String farAddress, final Instant start, final Duration observation)
             throws Exception {
         final Instant deadline = start.plus(observation);
-        final Pattern state = Pattern.compile(Pattern.quote(farAddress) + "\\s+(?:This room joins it|It joins this room)\\s+(\\S+)");
         while (Instant.now().isBefore(deadline)) {
-            final Matcher matcher = state.matcher(CONSOLE_1.roomFederationText(nearRoom));
-            if (matcher.find() && FEDERATED.equals(matcher.group(1))) {
+            if (FEDERATED.equals(federationState(nearRoom, farAddress))) {
                 return Optional.of(Duration.between(start, Instant.now()));
             }
             Thread.sleep(250);
         }
         return Optional.empty();
+    }
+
+    /**
+     * The state that the near room's Federation page shows for its federation with the far room, or "none" when the
+     * page lists no such federation.
+     */
+    private static String federationState(final String nearRoom, final String farAddress) throws Exception {
+        final Pattern state = Pattern.compile(Pattern.quote(farAddress) + "\\s+(?:This room joins it|It joins this room)\\s+(\\S+)");
+        final Matcher matcher = state.matcher(CONSOLE_1.roomFederationText(nearRoom));
+        return matcher.find() ? matcher.group(1) : "none";
     }
 
     /**

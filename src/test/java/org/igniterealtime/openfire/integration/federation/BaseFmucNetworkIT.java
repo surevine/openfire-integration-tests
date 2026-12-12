@@ -7,6 +7,7 @@ import org.jivesoftware.smackx.muc.MultiUserChat;
 import org.jivesoftware.smackx.muc.MultiUserChatManager;
 import org.jivesoftware.smackx.xdata.form.FillableForm;
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Tag;
@@ -275,9 +276,76 @@ public abstract class BaseFmucNetworkIT extends BaseFmucIT {
         final Map<String, List<Instant>> statuses = new ConcurrentHashMap<>();
         // Every presence from another occupant, as available or unavailable, in order.
         final List<FmucMetrics.PresenceEvent> presences = Collections.synchronizedList(new ArrayList<>());
+        // For each message key, the place of its first sight among all the message sights of this watch (1 for the
+        // first). A client's listener is called in the order in which its stanzas arrive, so this is the order in which
+        // the client was shown the messages, which the times of the sights give only to the clock's resolution.
+        private final Map<String, Long> firstSight = new ConcurrentHashMap<>();
+        private long sights;
 
-        private Watch(final Occupant occupant) {
+        Watch(final Occupant occupant) {
             this.occupant = occupant;
+        }
+
+        synchronized void sawBody(final String key, final Instant at) {
+            bodies.computeIfAbsent(key, k -> Collections.synchronizedList(new ArrayList<>())).add(at);
+            firstSight.putIfAbsent(key, ++sights);
+        }
+
+        /**
+         * Asserts that one sender's messages were first seen here in the order in which they were sent, for each sender
+         * of the given messages: the messages that a sender sent, across all the given groups, ordered by when they were
+         * sent, have first sights in that order. A message not seen is left out (what a scenario asserts of loss is
+         * asserted separately), and a message shown twice counts by its first sight.
+         *
+         * @param what     what the messages are, for the failure message
+         * @param messages the messages, in groups as the scenario sent them; a message sent by a node is attributed to the
+         *                 node's occupant by nickname
+         */
+        void assertOrderPerSender(final String what, final Sent... messages) {
+            final Map<String, List<Sent.Said>> bySender = new LinkedHashMap<>();
+            for (final Sent sent : messages) {
+                for (final Sent.Said said : sent.said()) {
+                    bySender.computeIfAbsent(said.sender(), sender -> new ArrayList<>()).add(said);
+                }
+            }
+            final List<String> outOfOrder = new ArrayList<>();
+            for (final Map.Entry<String, List<Sent.Said>> sender : bySender.entrySet()) {
+                final List<Sent.Said> inSendOrder = sender.getValue().stream().sorted(java.util.Comparator.comparingInt(Sent.Said::number)).toList();
+                // The latest first sight so far among the messages sent before, and which message it was.
+                long latestSight = 0;
+                String latestKey = null;
+                final List<String> ofThisSender = new ArrayList<>();
+                for (final Sent.Said said : inSendOrder) {
+                    final Long sight = firstSight.get(said.key());
+                    if (sight == null) {
+                        continue;
+                    }
+                    if (sight < latestSight) {
+                        ofThisSender.add(said.key() + " was shown (sight " + sight + ") before " + latestKey + " (sight " + latestSight + "), which was sent earlier");
+                    } else {
+                        latestSight = sight;
+                        latestKey = said.key();
+                    }
+                }
+                if (!ofThisSender.isEmpty()) {
+                    outOfOrder.add("sender " + sender.getKey() + ": " + String.join(", ", ofThisSender) + "; in the order sent: " + describe(inSendOrder));
+                }
+            }
+            Assertions.assertTrue(outOfOrder.isEmpty(), "One sender's " + what + " must be shown in the order in which they were sent; "
+                    + "a message sent later was shown before one sent earlier: " + String.join("; ", outOfOrder));
+        }
+
+        private String describe(final List<Sent.Said> inSendOrder) {
+            final StringBuilder text = new StringBuilder("[");
+            for (final Sent.Said said : inSendOrder) {
+                if (text.length() > 1) {
+                    text.append(", ");
+                }
+                final List<Instant> seen = bodies.get(said.key());
+                text.append(said.key()).append(" sent ").append(said.at()).append(", first seen ")
+                        .append(seen == null || seen.isEmpty() ? "never" : seen.get(0) + " (sight " + firstSight.get(said.key()) + ")");
+            }
+            return text.append("]").toString();
         }
     }
 
@@ -290,7 +358,7 @@ public abstract class BaseFmucNetworkIT extends BaseFmucIT {
         occupant.room.addMessageListener(message -> {
             final Instant now = Instant.now();
             if (message.getBody() != null) {
-                watch.bodies.computeIfAbsent(keyOf(message.getBody()), key -> Collections.synchronizedList(new ArrayList<>())).add(now);
+                watch.sawBody(keyOf(message.getBody()), now);
             }
         });
         occupant.connection.addStanzaListener(stanza -> {
@@ -323,7 +391,7 @@ public abstract class BaseFmucNetworkIT extends BaseFmucIT {
             @Override
             public void message(final PublishedXepNode.Delivery delivery) {
                 if (delivery.privateTo() == null) {
-                    watch.bodies.computeIfAbsent(keyOf(delivery.body()), key -> Collections.synchronizedList(new ArrayList<>())).add(delivery.at());
+                    watch.sawBody(keyOf(delivery.body()), delivery.at());
                 }
             }
 
@@ -350,12 +418,33 @@ public abstract class BaseFmucNetworkIT extends BaseFmucIT {
      */
     protected static final class Sent {
         final Map<String, Instant> at = Collections.synchronizedMap(new LinkedHashMap<>());
+        private final List<Said> said = Collections.synchronizedList(new ArrayList<>());
+
+        /**
+         * One message or status change: its key, who sent it, the number that orders it among everything the test
+         * sent, and when.
+         */
+        record Said(String key, String sender, int number, Instant at) {
+        }
 
         /** The keys, in the order sent. */
         public List<String> keys() {
             synchronized (at) {
                 return List.copyOf(at.keySet());
             }
+        }
+
+        /** What was sent, in the order sent, with its sender. */
+        List<Said> said() {
+            synchronized (said) {
+                return List.copyOf(said);
+            }
+        }
+
+        void note(final String key, final String sender, final int number) {
+            final Instant now = Instant.now();
+            at.put(key, now);
+            said.add(new Said(key, sender, number, now));
         }
     }
 
@@ -369,8 +458,9 @@ public abstract class BaseFmucNetworkIT extends BaseFmucIT {
      * @return the key
      */
     protected String sendMessage(final Occupant sender, final Sent sent, final int size) throws Exception {
-        final String key = prefix + "m" + nextKeyNumber() + ".";
-        sent.at.put(key, Instant.now());
+        final int number = nextKeyNumber();
+        final String key = prefix + "m" + number + ".";
+        sent.note(key, sender.room.getRoom() + "/" + sender.nickname, number);
         sender.room.sendMessage(markedBody(key, size));
         return key;
     }
@@ -379,8 +469,9 @@ public abstract class BaseFmucNetworkIT extends BaseFmucIT {
      * As {@link #sendMessage(Occupant, Sent, int)}, from a local occupant of a room of the published-XEP reference node.
      */
     protected String sendMessage(final PublishedXepNode node, final String nickname, final Sent sent, final int size) throws Exception {
-        final String key = prefix + "m" + nextKeyNumber() + ".";
-        sent.at.put(key, Instant.now());
+        final int number = nextKeyNumber();
+        final String key = prefix + "m" + number + ".";
+        sent.note(key, node.address() + "/" + nickname, number);
         node.say(nickname, markedBody(key, size));
         return key;
     }
@@ -399,8 +490,9 @@ public abstract class BaseFmucNetworkIT extends BaseFmucIT {
      * @return the key
      */
     protected String sendStatus(final Occupant sender, final Sent sent) throws Exception {
-        final String key = prefix + "s" + nextKeyNumber() + ".";
-        sent.at.put(key, Instant.now());
+        final int number = nextKeyNumber();
+        final String key = prefix + "s" + number + ".";
+        sent.note(key, sender.room.getRoom() + "/" + sender.nickname, number);
         sender.room.changeAvailabilityStatus(key + " status", Presence.Mode.available);
         return key;
     }
@@ -409,8 +501,9 @@ public abstract class BaseFmucNetworkIT extends BaseFmucIT {
      * As {@link #sendStatus(Occupant, Sent)}, for a local occupant of a room of the published-XEP reference node.
      */
     protected String sendStatus(final PublishedXepNode node, final String nickname, final Sent sent) throws Exception {
-        final String key = prefix + "s" + nextKeyNumber() + ".";
-        sent.at.put(key, Instant.now());
+        final int number = nextKeyNumber();
+        final String key = prefix + "s" + number + ".";
+        sent.note(key, node.address() + "/" + nickname, number);
         node.setStatus(nickname, null, key + " status");
         return key;
     }
