@@ -280,6 +280,8 @@ public class FmucLinkQualityScenarioIT extends BaseFmucNetworkIT {
      */
     @ParameterizedTest(name = "{0}")
     @EnumSource(Peer.class)
+    @Tag("fmuc-R82")
+    @Tag("fmuc-R83")
     @Tag("fmuc-xep-C1")
     @Tag("fmuc-xep-C12")
     @DisplayName("C1, C12: over a 2.4 kbit/s link a room joins with one request, its answer progressing, and nothing is lost")

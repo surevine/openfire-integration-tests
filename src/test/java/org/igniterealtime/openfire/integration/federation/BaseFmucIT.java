@@ -67,6 +67,18 @@ import static org.igniterealtime.openfire.integration.federation.FederatedTestEn
  *
  * Tests skip themselves unless {@value FederatedTestEnvironment#FMUC_PROPERTY} is {@code true}, which the Failsafe
  * execution of the Maven profile {@code fmuc} sets.
+ *
+ * Tags. Besides the tag of the profile that runs a class ({@code fmuc}, {@code fmuc-network}, {@code fmuc-soak}), a test
+ * carries one tag for each thing that it shows, in one of three forms, each read by a tool of its own:
+ *
+ * - {@code fmuc-R<n>}: the test shows rule R<n> of the FMUC profile (Openfire's doc/plans), as the unit tests' tags do;
+ *   a rule's tests are found by this tag;
+ * - {@code fmuc-baseline-R<n>}: the test shows rule R<n> and passed before the rework, so it runs whatever the rules in
+ *   force;
+ * - {@code fmuc-xep-C<n>}: the test shows claim C<n> of the claims the change makes about XEP-0289 (several claims can
+ *   rest on one test).
+ *
+ * A test may carry tags of more than one form.
  */
 public abstract class BaseFmucIT extends BaseFederationIT {
     private static final Logger logger = LoggerFactory.getLogger(BaseFmucIT.class);

@@ -6,6 +6,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.jivesoftware.smack.packet.Presence;
 import org.jivesoftware.smackx.muc.packet.MUCUser;
 import org.junit.jupiter.api.Assertions;
+import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.slf4j.Logger;
@@ -15,7 +16,10 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 
 import static org.igniterealtime.openfire.integration.federation.FederatedTestEnvironment.*;
@@ -140,6 +144,18 @@ public class FmucResilienceIT extends BaseFmucIT {
 
     // The system property that sets how long a server-to-server connection may stay silent before Openfire closes it.
     private static final String SERVER_IDLE_PROPERTY = "xmpp.server.session.idle";
+
+    // A stalled connection (R91): the messages said on each side while the link is silent, one every interval, and
+    // how long the joining server may take to close its stalled session after the link goes silent (a probe a second
+    // after sending, the probe timeout, and a margin for the second at which deadlines are acted on).
+    private static final int STALL_MESSAGES = 3;
+    private static final Duration STALL_MESSAGE_INTERVAL = Duration.ofSeconds(1);
+    private static final Duration STALLED_CLOSE_TIMEOUT = PROBE_TIMEOUT.plusSeconds(20);
+
+    // What a server logs when it closes an outgoing session over which a probe went unanswered (R91,
+    // FederationServerSessionListener).
+    private static final String STALLED_SESSION_CLOSED = "Closing the outgoing server-to-server session from '";
+    private static final String PROBE_WENT_UNANSWERED = "went unanswered for the probe timeout";
 
     // Openfire's default for SERVER_IDLE_PROPERTY, in milliseconds, which a test that lowers it sets back.
     private static final long DEFAULT_SERVER_IDLE_MILLIS = Duration.ofMinutes(30).toMillis();
@@ -435,6 +451,77 @@ public class FmucResilienceIT extends BaseFmucIT {
         releaseRelayed();
         relayHeld = false;
         return failure;
+    }
+
+    // --- A connection that stalls, with Stream Management (R91) ----------------------------------------------------
+
+    /**
+     * With Stream Management on the server-to-server sessions and no resumption hold (the default), a silent network
+     * failure outlasts the probe timeout while both sides speak. The joining server's probe goes unanswered, so it
+     * abandons the stream of its stalled outgoing session and closes it (R91): what the peer did not acknowledge is not
+     * sent again over a new connection. Once the failure ends, every message said during it is shown once on the other
+     * side: none is lost (the join that follows brings across what the rooms' histories hold, R63) and none is shown
+     * twice (what the stalled connection still delivers, once the relay passes on what it held, is recognised as known).
+     */
+    @Test
+    @Tag("fmuc-R91")
+    @Tag("fmuc-R63")
+    @Tag("fmuc-R28")
+    void stalledSessionClosedOnAProbeTimeoutLosesNothingAndShowsNothingTwice() throws Exception {
+        Assumptions.assumeTrue(isStreamManagement(), "Stream Management on server-to-server connections is not enabled for this run");
+        // Arrange
+        final Federated federated = federate();
+        final List<String> closesBefore = serverLogLinesContaining(XMPP1_DOMAIN, STALLED_SESSION_CLOSED);
+
+        // Act: the link goes silent while both sides speak, until the joining server closes its stalled session.
+        relayHeld = true;
+        holdRelayed();
+        final List<String> fromFirst = new ArrayList<>();
+        final List<String> fromSecond = new ArrayList<>();
+        for (int i = 1; i <= STALL_MESSAGES; i++) {
+            fromFirst.add(prefix + "said-during-the-stall-" + i + "-on-" + FIRST.domain());
+            fromSecond.add(prefix + "said-during-the-stall-" + i + "-on-" + SECOND.domain());
+            federated.first().room.sendMessage(fromFirst.get(fromFirst.size() - 1));
+            federated.second().room.sendMessage(fromSecond.get(fromSecond.size() - 1));
+            Thread.sleep(STALL_MESSAGE_INTERVAL.toMillis());
+        }
+        final Optional<String> closed = awaitNewServerLogStatement(XMPP1_DOMAIN, closesBefore, STALLED_CLOSE_TIMEOUT, STALLED_SESSION_CLOSED,
+                PROBE_WENT_UNANSWERED);
+        logger.info("Ending the silent network failure; {} {}.", XMPP1_DOMAIN, closed.map(line -> "closed its stalled session: " + line)
+                .orElse("did not close a stalled session"));
+        releaseRelayed();
+        relayHeld = false;
+        final boolean allArrived = await(() -> fromFirst.stream().allMatch(federated.second()::hasBody)
+                && fromSecond.stream().allMatch(federated.first()::hasBody), RECOVERY_TIMEOUT);
+        // Long enough for a message shown twice to be seen a second time.
+        Thread.sleep(ABSENCE_WINDOW.toMillis());
+
+        // Assert
+        Assertions.assertTrue(closed.isPresent(), "The joining server did not close its stalled outgoing session within "
+                + STALLED_CLOSE_TIMEOUT.toSeconds() + " s of the link going silent, so the test could not show what follows the close.");
+        Assertions.assertAll(
+                () -> Assertions.assertTrue(allArrived, "Every message said during the stall must reach the other side after the link returns; "
+                        + "shown in " + SECOND.where() + ": " + timesShown(federated.second(), fromFirst) + ", in " + FIRST.where() + ": "
+                        + timesShown(federated.first(), fromSecond) + "."),
+                () -> Assertions.assertTrue(timesShown(federated.second(), fromFirst).values().stream().allMatch(count -> count <= 1),
+                        "No message may be shown twice after the stalled session was closed; shown in " + SECOND.where() + ": "
+                                + timesShown(federated.second(), fromFirst) + "."),
+                () -> Assertions.assertTrue(timesShown(federated.first(), fromSecond).values().stream().allMatch(count -> count <= 1),
+                        "No message may be shown twice after the stalled session was closed; shown in " + FIRST.where() + ": "
+                                + timesShown(federated.first(), fromSecond) + "."));
+    }
+
+    /**
+     * How often a user was shown each of the given messages, by body, in the order given.
+     */
+    private static Map<String, Long> timesShown(Occupant viewer, List<String> bodies) {
+        final Map<String, Long> shown = new LinkedHashMap<>();
+        synchronized (viewer.received) {
+            for (final String body : bodies) {
+                shown.put(body, viewer.received.stream().filter(message -> body.equals(message.getBody())).count());
+            }
+        }
+        return shown;
     }
 
     // --- Federation is switched off and on again (OF-2909) -------------------------------------------------------

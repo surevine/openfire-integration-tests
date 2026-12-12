@@ -550,6 +550,7 @@ public class FmucOutageScenarioIT extends BaseFmucNetworkIT {
      */
     @ParameterizedTest(name = "{0} room pairs, {1}")
     @MethodSource("roomPairsAndSizes")
+    @Tag("fmuc-R82")
     @Tag("fmuc-xep-C2")
     @Tag("fmuc-xep-C12")
     @DisplayName("C2, C12: several rooms federated over one link are all repaired after an outage")
