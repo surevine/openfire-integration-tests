@@ -109,8 +109,11 @@ public abstract class BaseFmucIT extends BaseFederationIT {
     private static final Duration FAKE_NODE_REACHABLE_TIMEOUT = Duration.ofSeconds(30);
 
     // How long the teardown waits for each server to reach the other again (restoreServerToServer), and for one ping to
-    // be answered. A new server-to-server session takes a second or two in this environment.
-    private static final Duration SERVERS_REACH_EACH_OTHER_TIMEOUT = Duration.ofSeconds(60);
+    // be answered. A new server-to-server session takes a second or two in this environment, but a set-up attempt that a
+    // test started with a raised session set-up timeout (FmucOutageScenarioIT uses 60 s) can still be running when the
+    // teardown starts (after the 2.4 kbit/s outage with Stream Management, pings went unanswered for over 60 s); the wait
+    // covers that timeout twice.
+    private static final Duration SERVERS_REACH_EACH_OTHER_TIMEOUT = Duration.ofSeconds(120);
     private static final Duration PING_TIMEOUT = Duration.ofSeconds(10);
 
     // How often an await checks its condition. Fine enough not to add noticeably to the time a stanza takes, coarse
@@ -687,6 +690,7 @@ public abstract class BaseFmucIT extends BaseFederationIT {
                     answered = false;
                 }
                 if (!answered) {
+                    logger.info("{} does not reach {} yet (ping {} unanswered or refused).", domain, other, attempts);
                     Thread.sleep(PROBE_INTERVAL.toMillis());
                 }
             }
