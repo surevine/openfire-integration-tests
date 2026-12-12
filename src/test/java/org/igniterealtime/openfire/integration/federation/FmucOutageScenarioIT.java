@@ -102,6 +102,13 @@ import static org.igniterealtime.openfire.integration.federation.FederatedTestEn
  * between them had its set-up attempts timed out and none completed, the case is aborted with a message naming
  * OF-3515 instead of failing; any other failure fails it.
  *
+ * The run with the raised timeout also raises xmpp.server.session.stream-management-negotiation-timeout (5 seconds by
+ * default) to 60 seconds, which applies with Stream Management. Over the 2.4 kbit/s link, while both servers set up
+ * sessions in both directions at once, the answer to a request to resume a stream takes longer than 5 seconds to
+ * arrive. At the default every attempt to resume is then given up, the detached sessions are kept until their detach
+ * timeout ends them, and only then are new sessions set up, so that the rejoin and the repair it brings end after the
+ * observation.
+ *
  * The sizes (occupants, messages, durations) are the constants below. Message bodies are 80 characters, as in the cost
  * floor. With the default long outage the class takes about an hour.
  */
@@ -119,6 +126,11 @@ public class FmucOutageScenarioIT extends BaseFmucNetworkIT {
     private static final String INITIALISE_TIMEOUT_PROPERTY = "xmpp.server.session.initialise-timeout";
     private static final String DEFAULT_INITIALISE_TIMEOUT = "10";
     private static final String RAISED_INITIALISE_TIMEOUT = "60";
+    // The time that Openfire allows the remote server to answer a request to resume the stream of a detached outgoing
+    // server-to-server session (in milliseconds): its default, and the value to which it is raised with the set-up timeout.
+    private static final String NEGOTIATION_TIMEOUT_PROPERTY = "xmpp.server.session.stream-management-negotiation-timeout";
+    private static final String DEFAULT_NEGOTIATION_TIMEOUT = "5000";
+    private static final String RAISED_NEGOTIATION_TIMEOUT = "60000";
 
     // The default join timeout, within which a join over a healthy link completes.
     private static final Duration JOIN_TIMEOUT = Duration.ofSeconds(30);
@@ -345,7 +357,8 @@ public class FmucOutageScenarioIT extends BaseFmucNetworkIT {
             attempt(problems, FederatedTestEnvironment::clearLinkConditions);
         }
         if (initialiseTimeoutChanged) {
-            attempt(problems, () -> setOnBothServers(Map.of(INITIALISE_TIMEOUT_PROPERTY, DEFAULT_INITIALISE_TIMEOUT)));
+            attempt(problems, () -> setOnBothServers(Map.of(INITIALISE_TIMEOUT_PROPERTY, DEFAULT_INITIALISE_TIMEOUT,
+                    NEGOTIATION_TIMEOUT_PROPERTY, DEFAULT_NEGOTIATION_TIMEOUT)));
             initialiseTimeoutChanged = false;
         }
         if (holdSet) {
@@ -508,7 +521,8 @@ public class FmucOutageScenarioIT extends BaseFmucNetworkIT {
     @DisplayName("C1, C2: after an outage over a slow link the federation resumes (a set-up timeout is OF-3515)")
     void outageOverASlowLink(final SlowLink link, final String initialiseTimeout) throws Exception {
         initialiseTimeoutChanged = true;
-        setOnBothServers(Map.of(INITIALISE_TIMEOUT_PROPERTY, initialiseTimeout));
+        setOnBothServers(Map.of(INITIALISE_TIMEOUT_PROPERTY, initialiseTimeout, NEGOTIATION_TIMEOUT_PROPERTY,
+                RAISED_INITIALISE_TIMEOUT.equals(initialiseTimeout) ? RAISED_NEGOTIATION_TIMEOUT : DEFAULT_NEGOTIATION_TIMEOUT));
         final FarSide far = farSide(Peer.OPENFIRE);
         final Occupant near = federate(far);
         setConditions(link.conditions);
