@@ -170,6 +170,16 @@ public record LinkConditions(Duration latency, Duration jitter, long bandwidthBi
     }
 
     /**
+     * The shortest one-way latency that these conditions give a packet: the relay's latency toxic, which is fixed, and
+     * nothing from netem, whose delay with jitter is the jitter plus or minus the jitter (from zero to twice the
+     * jitter), and which sends a reordered packet at once. The latency asked for ({@link #latency()}) is the mean, so
+     * about half of the packets take less than it; none takes less than this.
+     */
+    public Duration minimumLatency() {
+        return relayLatency();
+    }
+
+    /**
      * The parameters of a netem qdisc for these conditions (what follows "netem" in a tc command), with the link up or,
      * for a flapping link, down (every packet dropped).
      *

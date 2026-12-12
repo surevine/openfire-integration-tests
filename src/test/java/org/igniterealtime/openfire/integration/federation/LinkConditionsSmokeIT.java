@@ -267,7 +267,11 @@ public class LinkConditionsSmokeIT extends BaseFederationIT {
     }
 
     /**
-     * Each preset slows the round trip by at least its latency each way.
+     * Each preset makes every round trip take at least its shortest latency each way ({@link LinkConditions#minimumLatency()}).
+     *
+     * The preset's latency is the mean one way, not a minimum: netem's jitter adds from zero to twice the jitter to the
+     * relay's fixed latency, so a round trip of the 300 ms preset takes from 560 ms to 640 ms (plus the time to process
+     * and send the ping), around 600 ms, and a median of a few round trips falls either side of 600 ms by chance.
      */
     @Test
     void presetsSlowTheRoundTrip() throws Exception {
@@ -278,11 +282,13 @@ public class LinkConditionsSmokeIT extends BaseFederationIT {
         for (final Map.Entry<String, LinkConditions> preset : presets.entrySet()) {
             setLinkConditions(preset.getValue());
             roundTrip(ROUND_TRIP_TIMEOUT);
-            final Duration median = median(roundTrips(3));
-            final long floor = 2 * preset.getValue().latency().toMillis();
-            logger.info("Median round trip over the {} preset ({}): {} ms.", preset.getKey(), preset.getValue(), median.toMillis());
-            assertions.add(() -> Assertions.assertTrue(median.toMillis() >= floor, "The " + preset.getKey() + " preset must make a round trip "
-                    + "take at least its latency each way (" + floor + " ms); the median took " + median.toMillis() + " ms."));
+            final List<Duration> roundTrips = roundTrips(3);
+            final long fastest = roundTrips.stream().mapToLong(Duration::toMillis).min().orElseThrow();
+            final long floor = 2 * preset.getValue().minimumLatency().toMillis();
+            logger.info("Round trips over the {} preset ({}): {} ms; median {} ms.", preset.getKey(), preset.getValue(),
+                    roundTrips.stream().map(Duration::toMillis).toList(), median(roundTrips).toMillis());
+            assertions.add(() -> Assertions.assertTrue(fastest >= floor, "The " + preset.getKey() + " preset must make every round trip "
+                    + "take at least its shortest latency each way (" + floor + " ms); the fastest took " + fastest + " ms."));
         }
         Assertions.assertAll(assertions);
     }
