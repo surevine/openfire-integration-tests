@@ -1186,10 +1186,31 @@ public class FederatedTestEnvironment {
      * @throws InterruptedException if the thread is interrupted while waiting for a docker command
      */
     public static long relayedBytesTowards(final String receivingDomain) throws IOException, InterruptedException {
-        final String server = serverAddress(receivingDomain);
+        return relayedBytes(receivingDomain, Pattern.compile("\\bbytes_acked:(\\d+)"));
+    }
+
+    /**
+     * How many bytes the relay has received from a server on its established server-to-server connections with it: the
+     * data that the server wrote towards the other server, whether the relay then passed it on or a toxic dropped it
+     * (bytes_received of {@code ss -ti}, in the relay's network namespace). As with
+     * {@link #relayedBytesTowards(String)}, compare two readings over a period in which the connections stay open.
+     *
+     * @param sendingDomain the domain of the server
+     * @return the number of bytes
+     * @throws IOException if a docker command cannot be run
+     * @throws InterruptedException if the thread is interrupted while waiting for a docker command
+     */
+    public static long relayedBytesFrom(final String sendingDomain) throws IOException, InterruptedException {
+        return relayedBytes(sendingDomain, Pattern.compile("\\bbytes_received:(\\d+)"));
+    }
+
+    /**
+     * Sums a counter of {@code ss -ti} over the relay's established server-to-server sockets with a server.
+     */
+    private static long relayedBytes(final String domain, final Pattern counter) throws IOException, InterruptedException {
+        final String server = serverAddress(domain);
         final String output = linkSidecarExec(true, "ss", "-tinH", "state", "established");
         final Pattern endpoint = Pattern.compile("\\[?(?:::ffff:)?(\\d+\\.\\d+\\.\\d+\\.\\d+)]?:(\\d+)");
-        final Pattern acked = Pattern.compile("\\bbytes_acked:(\\d+)");
         long total = 0;
         boolean counted = false;
         for (final String line : output.lines().toList()) {
@@ -1204,8 +1225,8 @@ public class FederatedTestEnvironment {
                 counted = ends.size() == 2 && server.equals(ends.get(1)[0])
                         && (RELAY_PORTS.containsValue(Integer.parseInt(ends.get(0)[1])) || SERVER_PORT == Integer.parseInt(ends.get(1)[1]));
             } else if (counted) {
-                // The socket's details; bytes_acked is left out while it is zero.
-                final Matcher matcher = acked.matcher(line);
+                // The socket's details; a counter is left out while it is zero.
+                final Matcher matcher = counter.matcher(line);
                 if (matcher.find()) {
                     total += Long.parseLong(matcher.group(1));
                 }
