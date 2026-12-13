@@ -170,7 +170,7 @@ public class FmucAdminConsoleIT extends BaseFmucWireIT {
                 () -> Assertions.assertFalse(refused.saved(), "The page refuses an address that is not a domain as the name of a peer."),
                 () -> Assertions.assertEquals("45", shownDefault, "The page shows the service's default as it was saved."),
                 () -> Assertions.assertEquals(STRIPPED, shownStrip, "The page shows the list of presence extensions as it was saved."),
-                () -> Assertions.assertTrue(page.contains(peer) && page.contains("75"), "The page lists the peer with its override: " + page),
+                () -> Assertions.assertTrue(page.contains(peer) && page.contains("link timeout 75 s"), "The page lists the peer with a summary of its override: " + page),
                 () -> Assertions.assertEquals("45", mucServiceProperty(XMPP1_DOMAIN, SERVICE, "fmuc.timing.link.probe-timeout"),
                         "The service's default is stored as a property of the service, in seconds."),
                 () -> Assertions.assertEquals("link.timeout=75", mucServiceProperty(XMPP1_DOMAIN, SERVICE, "fmuc.peer." + peer),
