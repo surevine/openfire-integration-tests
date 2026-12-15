@@ -343,21 +343,27 @@ public class FmucJoiningNodeWireIT extends BaseFmucWireIT {
                 () -> Assertions.assertFalse(ada.seesOccupant(BEN), "An answer that does not complete is discarded: its occupants are not shown."));
     }
 
+    private static final String OCCUPANT_LIMIT_PROPERTY = "xmpp.muc.room.fmuc.max-occupants-per-node";
+    private static final int OCCUPANT_LIMIT = 50;
+
     @Test
     @Tag("fmuc-R79")
     void answerWithMoreOccupantsThanTheLimitFailsTheJoin() throws Exception {
+        // There is no limit by default; the test sets one, and restores the default (0, no limit) afterwards.
+        CONSOLE_1.setSystemProperty(OCCUPANT_LIMIT_PROPERTY, Integer.toString(OCCUPANT_LIMIT));
+        undo.add(() -> CONSOLE_1.setSystemProperty(OCCUPANT_LIMIT_PROPERTY, "0"));
         joined.silent();
         final Occupant ada = joinRoom(USER_1);
         Assertions.assertTrue(joined.awaitJoinRequests(1, WIRE_TIMEOUT), "muc1 did not send a join request: " + received());
 
-        for (int i = 0; i < 1001; i++) {
+        for (int i = 0; i < OCCUPANT_LIMIT + 1; i++) {
             node.sendPresence(nodeRoom, ROOM, "guest-" + i, "guest-" + i + "@" + FakeFmucNode.REMOTE_USER_DOMAIN + "/x", "participant", "none", "", null);
         }
         completeAnswer("");
         Thread.sleep(QUIET.toMillis());
 
         Assertions.assertAll(
-                () -> Assertions.assertFalse(ada.seesOccupant("guest-0"), "A pending answer that grows beyond 1000 presences is discarded: none of its occupants is shown. Occupants seen: " + ada.room.getOccupantsCount()),
+                () -> Assertions.assertFalse(ada.seesOccupant("guest-0"), "A pending answer that grows beyond the configured limit of " + OCCUPANT_LIMIT + " presences is discarded: none of its occupants is shown. Occupants seen: " + ada.room.getOccupantsCount()),
                 () -> Assertions.assertTrue(joined.awaitJoinRequests(2, JOIN_TIMEOUT.plus(WIRE_TIMEOUT)), "The join has failed, so it is tried again: " + joined.joinRequests().size() + " request(s)."));
     }
 

@@ -175,8 +175,8 @@ public class FmucAdminConsoleIT extends BaseFmucWireIT {
                         "The service's default is stored as a property of the service, in seconds."),
                 () -> Assertions.assertEquals("link.timeout=75", mucServiceProperty(XMPP1_DOMAIN, SERVICE, "fmuc.peer." + peer),
                         "The override is stored as a property of the service named after the peer's domain."),
-                () -> Assertions.assertEquals(STRIPPED, mucServiceProperty(XMPP1_DOMAIN, SERVICE, "fmuc.relay.presence.strip"),
-                        "The list of presence extensions is stored as the property that the rooms read."));
+                () -> Assertions.assertEquals(STRIPPED, listProperty(XMPP1_DOMAIN, "xmpp.muc.room.fmuc.relay.presence.strip"),
+                        "The list of presence extensions is stored as the server-wide list property that the rooms read."));
     }
 
     @Test

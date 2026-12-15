@@ -659,6 +659,25 @@ public class FederatedTestEnvironment {
     }
 
     /**
+     * Reads, from a server's database, a list property (one row of table ofProperty for each value, named after the
+     * property with a numbered suffix, as JiveGlobals stores a list), joined by commas in the order of the rows.
+     *
+     * @param domain the domain of the server
+     * @param name   the name of the property
+     * @return the values joined by commas, or null if the property has no values
+     */
+    public static String listProperty(final String domain, final String name) throws IOException, InterruptedException {
+        if (!name.matches("[A-Za-z0-9._-]+")) {
+            throw new IllegalArgumentException("Not a property name that this helper puts into a query: " + name);
+        }
+        final String row = "row:";
+        final String output = docker(true, "exec", container(DATABASES.get(domain)), "psql", "-U", DATABASE_USER, "-d", DATABASE_NAME,
+                "-tAc", "SELECT '" + row + "' || string_agg(propValue, ',' ORDER BY name) FROM ofProperty"
+                        + " WHERE name LIKE '" + name + ".%' HAVING count(*) > 0");
+        return output.startsWith(row) ? output.substring(row.length()) : null;
+    }
+
+    /**
      * Reads, from a server's database, a property of one of its group chat services (table ofMucServiceProp), as
      * Openfire stores it.
      *
